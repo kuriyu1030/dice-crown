@@ -111,8 +111,8 @@ export function TechCard(props: {
       data-tech={props.tech}
     >
       <span class="cap">
-        <span>{cap}</span>
-        <span>{String(def.id).padStart(2, '0')}</span>
+        <span class="cap-l">{cap}</span>
+        <span class="cap-no">{String(def.id).padStart(2, '0')}</span>
       </span>
       <span class="body">
         <TechIcon tech={props.tech} class="ticon" />

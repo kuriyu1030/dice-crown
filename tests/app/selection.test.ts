@@ -4,8 +4,11 @@ import {
   LocalMatch,
   RandomDealer,
   SeededRng,
+  buildPosition,
+  card,
   currentSide,
   legalActions,
+  parseSq,
   pieceById,
   type GameState,
   type Sq,
@@ -14,6 +17,7 @@ import {
   EMPTY_SELECTION,
   buildCandidates,
   completeCandidates,
+  defaultPay,
   effectKey,
   effectOptions,
   filterCandidates,
@@ -96,5 +100,22 @@ describe('選択モデル', () => {
         expect(mine.pays.some((a) => a === c.action)).toBe(true);
       }
     }
+  });
+
+  it('支払いの既定は、同じ目が他にもあるダイスを先に使う（最後の5を一歩に使わない）', () => {
+    const s = buildPosition({
+      matchId: 'pay',
+      round: 4,
+      place: { '1d': 'D1', '1a': 'A1', '2d': 'D7' },
+      dice: [
+        [4, 4, 5, 4],
+        [1, 2, 6, 1],
+      ],
+      cards: [card('both', 3)],
+    });
+    const steps = legalActions(s).filter((a) => a.kind === 'step' && a.piece === '1a' && a.to === parseSq('A2'));
+    expect(new Set(steps.map((a) => s.players[0].dice.find((d) => d.id === a.die)!.face))).toEqual(new Set([4, 5]));
+    const pick = defaultPay(s, 0, steps);
+    expect(s.players[0].dice.find((d) => d.id === pick.die)!.face).toBe(4);
   });
 });

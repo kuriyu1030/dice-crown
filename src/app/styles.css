@@ -286,14 +286,15 @@ button {
   flex-direction: column;
   padding: calc(6px + var(--safe-top)) calc(8px + var(--safe-right)) calc(6px + var(--safe-bottom)) calc(8px + var(--safe-left));
   gap: 6px;
-  overflow: hidden;
+  /* 縦に収まらないときは重ねずにスクロールさせる（盤は最小サイズを保つ） */
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .game-main {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(180px, 1fr) auto;
   grid-template-areas: 'top' 'board' 'tray';
   gap: 6px;
 }
@@ -305,7 +306,7 @@ button {
 }
 .board-area {
   grid-area: board;
-  min-height: 0;
+  min-height: 180px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -909,6 +910,13 @@ button {
   padding: 1px 6px;
   display: flex;
   justify-content: space-between;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.tcard .cap-l {
+  overflow: hidden;
+  text-overflow: clip;
 }
 .tcard.common .cap {
   background: var(--green);
@@ -1051,6 +1059,18 @@ button {
   gap: 6px;
   align-items: center;
   flex-wrap: wrap;
+}
+.rec-opts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.rec-opts .opt {
+  white-space: normal;
+  line-height: 1.25;
+  padding: 4px 6px;
+  font-size: 0.76rem;
+  min-height: 40px;
 }
 .actionbar .buttons {
   display: grid;
@@ -1319,7 +1339,11 @@ button {
   .game {
     padding: 10px 16px;
   }
+  .game {
+    overflow: hidden;
+  }
   .game-main {
+    min-height: 0;
     grid-template-columns: minmax(0, 1fr) minmax(330px, 440px);
     grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas: 'board top' 'board tray';
@@ -1343,11 +1367,23 @@ button {
     height: 38px;
   }
   .tcard .ticon {
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
+  }
+  .tcard .body {
+    gap: 1px 3px;
+    padding: 3px 3px 4px;
   }
   .tcard .tname {
-    font-size: 0.86rem;
+    font-size: 0.8rem;
+    letter-spacing: -0.03em;
+  }
+  .tcard .cap {
+    padding: 1px 4px;
+    letter-spacing: 0;
+  }
+  .tcard .cap-no {
+    display: none;
   }
   .pname .who {
     max-width: 6.5em;
@@ -1456,4 +1492,87 @@ input.text {
   background: var(--ink);
   color: var(--text);
   font-size: 1rem;
+}
+
+/* 遊び方の課題欄 */
+.lesson-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.lesson-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--gold-2);
+}
+.link-btn {
+  border: 1px solid var(--line-2);
+  background: transparent;
+  border-radius: 8px;
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.link-btn:disabled {
+  opacity: 0.4;
+}
+.lesson-rule {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+.lesson-task {
+  margin: 3px 0 0;
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.45;
+}
+.lesson-goal {
+  padding: 6px 10px;
+}
+@media (max-height: 760px) and (max-aspect-ratio: 5/4) {
+  .lesson-mode .top-col .pbar {
+    display: none;
+  }
+}
+@media (max-width: 360px) {
+  .lesson-head .progress-dots {
+    display: none;
+  }
+}
+
+.auto-next {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.auto-next > i {
+  display: block;
+  height: 100%;
+  background: var(--gold);
+  transform-origin: left center;
+  animation: auto-next linear forwards;
+}
+@keyframes auto-next {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.reduce-motion .auto-next > i {
+  animation: none;
+  transform: none;
+  opacity: 0.5;
+}
+.lesson-rule.good {
+  color: var(--mint);
 }

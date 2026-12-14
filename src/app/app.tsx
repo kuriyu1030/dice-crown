@@ -15,12 +15,14 @@ import {
   loadHistory,
   loadSave,
   loadSettings,
+  loadTutorial,
   saveSettings,
   type HistoryItem,
   type SavedGame,
   type SeriesInfo,
   type Settings,
 } from './storage.ts';
+import { FinalScreen, LessonScreen, RecordScreen, TutorialMenu } from './tutorial/TutorialScreens.tsx';
 import { ReplayView } from './ui/ReplayView.tsx';
 
 type Screen =
@@ -30,7 +32,11 @@ type Screen =
   | { k: 'settings'; back: Screen }
   | { k: 'history' }
   | { k: 'replay'; item: HistoryItem }
-  | { k: 'game'; host: GameHost; title: string };
+  | { k: 'game'; host: GameHost; title: string }
+  | { k: 'tutorial' }
+  | { k: 'lesson'; index: number }
+  | { k: 'final' }
+  | { k: 'record'; back: Screen };
 
 export function App() {
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
@@ -45,7 +51,7 @@ export function App() {
     document.documentElement.classList.toggle('reduce-motion', settings.reduceMotion);
   }, [settings]);
   useEffect(() => {
-    audio.setBgmWanted(screen.k === 'game');
+    audio.setBgmWanted(screen.k === 'game' || screen.k === 'lesson' || screen.k === 'final');
   }, [screen.k]);
   useEffect(() => {
     if (!notice) return;
@@ -121,6 +127,7 @@ export function App() {
           save={save}
           updateReady={updateReady}
           onlineAvailable={false}
+          onTutorial={() => setScreen(loadTutorial().done.length === 0 ? { k: 'lesson', index: 0 } : { k: 'tutorial' })}
           onCpu={() => setScreen({ k: 'cpu' })}
           onFriend={() => setScreen({ k: 'friend' })}
           onResume={() => save && startLocal(save.mode, save.series, save.level, save)}
@@ -132,6 +139,43 @@ export function App() {
       break;
     case 'cpu':
       body = <CpuSetup onStart={startCpu} onBack={goHome} />;
+      break;
+    case 'tutorial':
+      body = (
+        <TutorialMenu
+          onLesson={(index) => setScreen({ k: 'lesson', index })}
+          onFinal={() => setScreen({ k: 'final' })}
+          onRecord={() => setScreen({ k: 'record', back: { k: 'tutorial' } })}
+          onCpu={() => setScreen({ k: 'cpu' })}
+          onBack={goHome}
+        />
+      );
+      break;
+    case 'lesson':
+      body = (
+        <LessonScreen
+          index={screen.index}
+          settings={settings}
+          onIndex={(index) => setScreen({ k: 'lesson', index })}
+          onMenu={() => setScreen({ k: 'tutorial' })}
+          onFinal={() => setScreen({ k: 'final' })}
+          onSettings={() => setScreen({ k: 'settings', back: screen })}
+        />
+      );
+      break;
+    case 'final':
+      body = (
+        <FinalScreen
+          settings={settings}
+          onMenu={() => setScreen({ k: 'tutorial' })}
+          onRecord={() => setScreen({ k: 'record', back: { k: 'final' } })}
+          onCpu={() => setScreen({ k: 'cpu' })}
+          onSettings={() => setScreen({ k: 'settings', back: screen })}
+        />
+      );
+      break;
+    case 'record':
+      body = <RecordScreen settings={settings} onClose={() => setScreen(screen.back)} />;
       break;
     case 'friend':
       body = <FriendSetup onHotseat={(names) => startLocal('hotseat', newSeries(names))} onBack={goHome} />;

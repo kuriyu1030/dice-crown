@@ -220,9 +220,10 @@ export function effectOptions(complete: readonly Candidate[]): EffectOption[] {
 
 const FACE_VALUE: Record<number, number> = { 1: 1.0, 2: 1.6, 3: 2.2, 4: 3.4, 5: 2.6, 6: 2.6 };
 
-/** 支払いの既定: 反転なしを優先し、目の本来の用途に合うダイス・失っても痛くないダイスを選ぶ */
+/** 支払いの既定: 反転なしを優先し、目の本来の用途に合うダイス・失っても痛くないダイス（同じ目が他にもあるもの）を選ぶ */
 export function defaultPay(s: GameState, side: Side, options: readonly Action[]): Action {
   const dice = s.players[side].dice;
+  const unused = dice.filter((x) => !x.used);
   const cost = (a: Action) => {
     const d = dice.find((x) => x.id === a.die)!;
     const face = a.flip ? 7 - d.face : d.face;
@@ -230,6 +231,8 @@ export function defaultPay(s: GameState, side: Side, options: readonly Action[])
       (a.kind === 'move' && face <= 3) || (a.kind === 'attack' && face === 4) || (a.kind === 'sanct' && face === 4) || (a.kind === 'tech' && face >= 5);
     let c = FACE_VALUE[d.face] + (a.flip ? 2.5 : 0) - (natural ? 0.8 : 0);
     if (a.kind === 'step') c += 0.2;
+    // その目が最後の1個なら、払うとその目でできることが消える
+    if (!unused.some((x) => x.id !== d.id && x.face === d.face)) c += 0.9;
     return c;
   };
   return options.slice().sort((a, b) => cost(a) - cost(b) || dice.findIndex((d) => d.id === a.die) - dice.findIndex((d) => d.id === b.die))[0];

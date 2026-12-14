@@ -57,6 +57,8 @@ export interface GameViewProps {
   focus?: Sq[];
   /** 結果画面を出さない（遊び方の課題など） */
   hideResult?: boolean;
+  /** 操作できないときに行動欄の代わりに出す内容（遊び方の結果とボタンなど） */
+  idleBar?: ComponentChildren;
   onOpenSettings?(): void;
 }
 
@@ -205,6 +207,25 @@ export function GameView(props: GameViewProps) {
   const finalAction: Action | null =
     variants.length === 0 ? null : (variants.find((v) => v.record === (sel.record ?? -1)) ?? variants.find((v) => v.record === -1) ?? variants[0]);
   const preview = useMemo(() => (finalAction && me !== null ? previewAction(s, me, finalAction) : null), [s, me, finalAction && JSON.stringify(finalAction)]);
+  // 小さい画面で予告が画面外に出たら、確定ボタンが見える位置まで送る（必要なときだけ）
+  const previewKey = finalAction ? `${s.version}:${JSON.stringify(finalAction)}` : '';
+  const autoScrolled = useRef(false);
+  useEffect(() => {
+    const behavior: ScrollBehavior = settings.reduceMotion ? 'auto' : 'smooth';
+    if (!previewKey) {
+      // 確定・取り消しのあとは元の位置（手番や相手の情報が見える位置）へ戻す
+      if (autoScrolled.current) document.querySelector<HTMLElement>('.game')?.scrollTo({ top: 0, behavior });
+      autoScrolled.current = false;
+      return;
+    }
+    const btn = document.querySelector<HTMLElement>('.game [data-testid="confirm"]');
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    if (r.bottom > window.innerHeight || r.top < 0) {
+      btn.scrollIntoView({ block: 'nearest', behavior });
+      autoScrolled.current = true;
+    }
+  }, [previewKey]);
 
   const shown: GameState = preview ? preview.after : s;
   const threat = s.phase !== 'over' ? threatAgainst(shown, traySide) : null;
@@ -309,7 +330,7 @@ export function GameView(props: GameViewProps) {
   const myKing = kingOf(s, traySide);
 
   return (
-    <div class={`game${settings.reduceMotion ? ' reduce-motion' : ''}`}>
+    <div class={`game${settings.reduceMotion ? ' reduce-motion' : ''}${host.kind === 'lesson' || host.kind === 'practice' ? ' lesson-mode' : ''}`}>
       <div class="game-head">
         <button type="button" class="icon-btn" aria-label="メニュー" onClick={() => setSheet('menu')}>
           ☰
@@ -461,6 +482,11 @@ export function GameView(props: GameViewProps) {
             </div>
           </section>
 
+          {props.idleBar && me === null ? (
+            <section class="actionbar lesson-bar" aria-live="polite">
+              {props.idleBar}
+            </section>
+          ) : (
           <ActionBar
             s={s}
             me={me}
@@ -475,8 +501,9 @@ export function GameView(props: GameViewProps) {
             finalAction={finalAction}
             preview={preview}
             onConfirm={confirm}
-            threatText={threat?.level ? threat.text : ''}
+            threatText={threat?.level && host.kind !== 'lesson' ? threat.text : ''}
           />
+          )}
         </div>
       </div>
 
@@ -525,7 +552,11 @@ export function GameView(props: GameViewProps) {
                 </button>
               )}
               <button type="button" class="btn" onClick={props.onExit}>
-                {host.kind === 'hotseat' || host.kind === 'cpu' ? '中断してタイトルへ（続きから再開できます）' : 'タイトルへ'}
+                {host.kind === 'hotseat' || host.kind === 'cpu'
+                  ? '中断してタイトルへ（続きから再開できます）'
+                  : host.kind === 'lesson' || host.kind === 'practice'
+                    ? '遊び方の一覧へ'
+                    : 'タイトルへ'}
               </button>
               <button type="button" class="btn btn-ghost" onClick={() => setSheet('none')}>
                 閉じる
@@ -697,10 +728,11 @@ function ActionBar(props: {
       )}
       {hint && <div class="detail warn">{hint}</div>}
       {full && (
-        <div class="row" role="radiogroup" aria-label="記録の選択">
+        <div class="rec-opts" role="radiogroup" aria-label="記録の選択（記録は2枠まで）">
           {props.variants
             .slice()
-            .sort((x, y) => (x.record ?? -1) - (y.record ?? -1))
+            // 「1枠目と入れ替える」「2枠目と入れ替える」「今回は使うだけ」の順（既定は今回だけ）
+            .sort((x, y) => ((x.record ?? -1) < 0 ? 9 : x.record!) - ((y.record ?? -1) < 0 ? 9 : y.record!))
             .map((v) => {
               const r = v.record ?? -1;
               const label = r < 0 ? '今回は使うだけ' : `${r + 1}枠目（${techName(ps.records[r]!)}）と入れ替える`;
@@ -710,11 +742,19 @@ function ActionBar(props: {
                   key={r}
                   class="opt"
                   role="radio"
+                  aria-label={label}
                   aria-checked={a.record === r}
                   aria-pressed={a.record === r}
                   onClick={() => props.setSel((x) => ({ ...x, record: r }))}
                 >
-                  {label}
+                  {r < 0 ? (
+                    '今回は使うだけ'
+                  ) : (
+                    <>
+                      {r + 1}枠目（{techName(ps.records[r]!)}）と<wbr />
+                      入れ替える
+                    </>
+                  )}
                 </button>
               );
             })}
