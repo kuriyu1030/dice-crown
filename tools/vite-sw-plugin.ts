@@ -45,11 +45,16 @@ export function serviceWorkerPlugin(): Plugin {
       for (const f of pub) h.update(readFileSync(join('public', f)));
       const template = readFileSync('src/sw/sw.js', 'utf8');
       h.update(template);
+      // 更新の試験用に、内容が同じでも版を変えられるようにする（通常は空）
+      h.update(process.env.DC_BUILD_TAG ?? '');
       for (const f of built) {
         const item = bundle[f];
         h.update(item.type === 'chunk' ? item.code : typeof item.source === 'string' ? item.source : Buffer.from(item.source));
       }
       const version = h.digest('hex').slice(0, 12);
+      if (template.split('__PRECACHE__').length !== 2 || template.split('__VERSION__').length !== 2) {
+        throw new Error('src/sw/sw.js の __PRECACHE__ と __VERSION__ はそれぞれ1か所だけに書く');
+      }
       const source = template.replace('__PRECACHE__', JSON.stringify(precache)).replace('__VERSION__', JSON.stringify(version));
       this.emitFile({ type: 'asset', fileName: 'sw.js', source });
       this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ version }) });

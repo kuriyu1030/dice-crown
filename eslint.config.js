@@ -30,4 +30,9 @@ export default defineConfig(
       'no-constant-condition': ['error', { checkLoops: false }],
     },
   },
+  {
+    // ビルド時に埋め込む定数（tools/vite-sw-plugin.ts）
+    files: ['src/sw/sw.js'],
+    languageOptions: { globals: { __VERSION__: 'readonly', __PRECACHE__: 'readonly' } },
+  },
 );

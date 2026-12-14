@@ -78,3 +78,25 @@ test.describe('CPU対戦', () => {
     expect(errors).toEqual([]);
   });
 });
+
+test.describe('設定', () => {
+  test('設定は端末に保存され、動きを減らす・音量が効く', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: '設定' }).click();
+    await page.getByRole('checkbox', { name: /動きを減らす/ }).check();
+    await expect(page.locator('html')).toHaveClass(/reduce-motion/);
+    await page.locator('#se').fill('0');
+    await expect(page.getByText('効果音 0%')).toBeVisible();
+    await page.getByRole('button', { name: '戻る' }).click();
+    await page.reload();
+    await expect(page.locator('html')).toHaveClass(/reduce-motion/);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('dc.settings') ?? 'null') as { v: number; data: { se: number; reduceMotion: boolean } });
+    expect(saved.v).toBe(2);
+    expect(saved.data.se).toBe(0);
+    expect(saved.data.reduceMotion).toBe(true);
+    // 動きを減らすと、駒の移動の演出も止まる（対局画面にも反映）
+    await page.getByRole('button', { name: /友達と対戦/ }).click();
+    await page.getByTestId('start-hotseat').click();
+    await expect(page.locator('.game')).toHaveClass(/reduce-motion/);
+  });
+});

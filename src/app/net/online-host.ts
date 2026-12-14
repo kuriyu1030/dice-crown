@@ -315,9 +315,11 @@ export class OnlineHost implements GameHost {
   }
 
   status(): string | null {
+    const clockNote = this.room?.phase === 'playing' ? '（時計は進みます）' : '';
     if (this.conn === 'closed') return this.closedReason ?? 'ルームは閉じました。';
-    if (this.conn === 'failed') return '接続できません。「再接続」を押してください（時計は進みます）。';
-    if (this.conn !== 'open') return '接続し直しています…（時計は進みます）';
+    if (this.conn === 'failed') return `接続できません。「再接続」を押してください${clockNote}。`;
+    if (this.conn === 'connecting') return '接続しています…';
+    if (this.conn !== 'open') return `接続し直しています…${clockNote}`;
     if (this.pending) return '送信中…';
     const opp = this.room?.seats[1 - this.seat.seat];
     if (opp?.joined && !opp.connected) return `${opp.name}さんの接続が切れています（時計は進みます）`;

@@ -1,0 +1,76 @@
+import { expect, test } from '@playwright/test';
+import { playOneMove, seeded } from './helpers.ts';
+
+test('アプリの名前・アイコン・単独表示の設定がある', async ({ page, request }) => {
+  await page.goto('/');
+  const href = await page.locator('link[rel="manifest"]').getAttribute('href');
+  const res = await request.get(href!);
+  expect(res.status()).toBe(200);
+  const man = (await res.json()) as { name: string; short_name: string; display: string; lang: string; start_url: string; icons: { src: string; sizes: string; purpose: string }[] };
+  expect(man.name).toBe('ダイスクラウン（仮称）');
+  expect(man.short_name).toBe('ダイスクラウン');
+  expect(man.lang).toBe('ja');
+  expect(man.display).toBe('standalone');
+  expect(man.start_url).toBe('/');
+  expect(man.icons.filter((i) => i.purpose === 'any').map((i) => i.sizes)).toEqual(['192x192', '512x512']);
+  expect(man.icons.filter((i) => i.purpose === 'maskable').map((i) => i.sizes)).toEqual(['192x192', '512x512']);
+  for (const src of [...man.icons.map((i) => i.src), '/icons/apple-touch-icon.png', '/icons/favicon.svg']) {
+    const r = await request.get(src);
+    expect(r.status(), src).toBe(200);
+    expect(r.headers()['content-type'], src).toMatch(/image\/(png|svg\+xml)/);
+  }
+  await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', '/icons/apple-touch-icon.png');
+});
+
+test('一度開けば、通信なしで再起動して遊び方・CPU対戦・同じ端末の対戦ができる', async ({ page, context }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.goto('/');
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  // 最初の表示はまだ Service Worker の管理外なので、読み直して管理下に入れる
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  // 通信の応答・席情報はキャッシュしない
+  const cached = await page.evaluate(async () => {
+    const urls: string[] = [];
+    for (const k of await caches.keys()) for (const r of await (await caches.open(k)).keys()) urls.push(new URL(r.url).pathname);
+    return urls;
+  });
+  expect(cached).toContain('/');
+  expect(cached.some((u) => u.startsWith('/assets/worker-'))).toBe(true);
+  expect(cached.filter((u) => u.startsWith('/api/'))).toEqual([]);
+
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.getByRole('button', { name: /CPU対戦/ })).toBeVisible();
+
+  // 遊び方（初回は1問目へ直行）
+  await page.getByRole('button', { name: /遊び方/ }).click();
+  await expect(page.locator('.lesson-title')).toBeVisible();
+
+  // CPU対戦（CPU は Web Worker で考える）
+  await page.goto('/');
+  await page.getByRole('button', { name: /CPU対戦/ }).click();
+  await page.getByRole('button', { name: '先手（藍）' }).click();
+  await page.getByTestId('start-cpu').click();
+  await expect(page.locator('.turn-banner')).toHaveText('あなたの番');
+  expect(await playOneMove(page, seeded(3))).toBe(true);
+  await expect(page.locator('.game-head .chip').first()).toHaveText('R1・3/8', { timeout: 15000 });
+
+  // 同じ端末の対戦
+  await page.goto('/');
+  await page.getByRole('button', { name: /友達と対戦/ }).click();
+  await page.getByTestId('start-hotseat').click();
+  await expect(page.locator('.turn-banner')).toHaveText('先手の番');
+
+  // 招待ルームは通信が必要なことを案内する（端末内の対戦は使える）
+  await page.goto('/');
+  await page.getByRole('button', { name: /友達と対戦/ }).click();
+  await page.getByRole('button', { name: '部屋を作る・参加する' }).click();
+  await expect(page.locator('.panel.warn')).toContainText('通信なしで遊べます');
+  await expect(page.getByTestId('room-create')).toBeDisabled();
+  await context.setOffline(false);
+  expect(errors).toEqual([]);
+});

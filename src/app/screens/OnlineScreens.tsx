@@ -303,7 +303,9 @@ function Lobby({ host, onExit }: { host: OnlineHost; onExit(): void }) {
             </button>
             <p class="muted" style={{ margin: 0, fontSize: '0.85rem' }} aria-live="polite">
               {host.conn !== 'open'
-                ? (host.status() ?? '')
+                ? room || host.conn !== 'connecting'
+                  ? (host.status() ?? '')
+                  : ''
                 : !opp?.joined
                   ? 'リンクかコードを相手に送ってください。'
                   : mine?.ready && opp.ready

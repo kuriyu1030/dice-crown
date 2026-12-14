@@ -1,5 +1,6 @@
 /** 設定（音量・振動・動きを減らす・表示）。変更は端末内にだけ保存する。 */
 import { useState } from 'preact/hooks';
+import { RULES_VERSION } from '../../engine/index.ts';
 import { audio } from '../audio.ts';
 import { eraseAll, type Settings } from '../storage.ts';
 
@@ -86,6 +87,9 @@ export function SettingsScreen(props: { settings: Settings; onChange(s: Settings
             </div>
           )}
         </section>
+        <p class="faint" style={{ fontSize: '0.75rem', margin: 0, textAlign: 'center' }}>
+          ルールの版 {RULES_VERSION}
+        </p>
       </div>
     </main>
   );

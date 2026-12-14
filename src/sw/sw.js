@@ -1,5 +1,5 @@
 /* DICE CROWN Service Worker（ビルド時に事前キャッシュ一覧と版を埋め込む） */
-/* global __VERSION__, __PRECACHE__ */
+/* 版と事前キャッシュの一覧は、ビルド時に下の2つの定数へ埋め込む */
 const VERSION = __VERSION__;
 const PRECACHE = __PRECACHE__;
 const CACHE = 'dice-crown-' + VERSION;
@@ -40,7 +40,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE);
-        const hit = await cache.match('/');
+        const hit = await cache.match('/', { ignoreVary: true });
         if (hit) return hit;
         try {
           return await fetch(req);
@@ -58,7 +58,8 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);
-      const hit = await cache.match(req);
+      // 配信元が Vary: Origin を付けても、同じURLの資源として扱う（モジュールの読み込みは Origin 付きで来る）
+      const hit = await cache.match(req, { ignoreVary: true });
       if (hit) return hit;
       try {
         return await fetch(req);
