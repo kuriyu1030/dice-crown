@@ -35,6 +35,8 @@ export function serviceWorkerPlugin(): Plugin {
       for (const f of [...built, ...pub]) {
         if (f === 'index.html') continue;
         if (f === 'robots.txt') continue;
+        // 配信設定のファイル（Cloudflare の静的配信が読む）はページの資源ではない
+        if (f === '_headers' || f === '_redirects') continue;
         urls.add('/' + f);
       }
       const precache = [...urls].sort();

@@ -40,6 +40,9 @@ export function Home(props: {
   onSettings(): void;
   onUpdate(): void;
   onlineAvailable: boolean;
+  /** 参加中の招待ルーム（あれば「ルームに戻る」を出す） */
+  roomCode?: string | null;
+  onRoom?(): void;
 }) {
   return (
     <main class="screen home">
@@ -53,6 +56,12 @@ export function Home(props: {
         </div>
         <HeroBoard />
         <nav class="menu" aria-label="メインメニュー">
+          {props.roomCode && props.onRoom && (
+            <button type="button" class="btn btn-gold" onClick={props.onRoom} data-testid="home-room">
+              <span>ルームに戻る</span>
+              <span class="sub">招待ルーム {props.roomCode}</span>
+            </button>
+          )}
           {props.save && (
             <button type="button" class="btn btn-gold" onClick={props.onResume}>
               <span>続きから</span>

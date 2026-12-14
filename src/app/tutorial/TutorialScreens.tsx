@@ -71,7 +71,11 @@ export function TutorialMenu(props: { onLesson(i: number): void; onFinal(): void
 
 function useHost<T extends { subscribe(fn: () => void): () => void }>(host: T): void {
   const [, force] = useReducer((x: number) => x + 1, 0);
-  useEffect(() => host.subscribe(() => force(undefined)), [host]);
+  useEffect(() => {
+    const off = host.subscribe(() => force(undefined));
+    force(undefined);
+    return off;
+  }, [host]);
 }
 
 export function LessonScreen(props: { index: number; settings: Settings; onIndex(i: number): void; onMenu(): void; onFinal(): void; onSettings(): void }) {

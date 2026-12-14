@@ -1576,3 +1576,67 @@ input.text {
 .lesson-rule.good {
   color: var(--mint);
 }
+
+/* ───────── 招待ルーム ───────── */
+.sub-h {
+  margin: 0;
+  font-size: 0.95rem;
+}
+.panel.warn {
+  color: #ffd0c8;
+  border-color: rgba(226, 96, 79, 0.45);
+  font-size: 0.88rem;
+}
+.room-code {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: clamp(2rem, 11vw, 2.8rem);
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-align: center;
+  color: var(--gold-2);
+  padding: 4px 0;
+  user-select: all;
+}
+.room-code-sm {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--gold-2);
+}
+.invite-url {
+  font-size: 0.75rem;
+  color: var(--text-faint);
+  word-break: break-all;
+  user-select: all;
+}
+.code-input {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 1.3rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  text-align: center;
+}
+.seat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--ink-3);
+}
+.seat-row .seat-name {
+  flex: 1;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.seat-row .seat-state {
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+.seat-row.ready .seat-state {
+  color: var(--mint);
+  font-weight: 700;
+}

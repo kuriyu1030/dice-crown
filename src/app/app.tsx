@@ -5,10 +5,14 @@ import { audio } from './audio.ts';
 import { GameView } from './game/GameView.tsx';
 import { timelineFromEvents, type GameHost } from './game/host.ts';
 import { LocalHost, newSeries } from './game/local-host.ts';
+import { codeFromHash, health } from './net/api.ts';
+import { OnlineHost } from './net/online-host.ts';
+import { listSeats, loadSeat, type SeatRecord } from './net/seats.ts';
 import { applyUpdate, onUpdateReady } from './pwa.ts';
 import { HistoryScreen } from './screens/HistoryScreen.tsx';
 import { Home } from './screens/Home.tsx';
 import { SettingsScreen } from './screens/SettingsScreen.tsx';
+import { OnlineSetup, RoomScreen } from './screens/OnlineScreens.tsx';
 import { CpuSetup, FriendSetup, type SideChoice } from './screens/Setup.tsx';
 import {
   clearSave,
@@ -36,22 +40,61 @@ type Screen =
   | { k: 'tutorial' }
   | { k: 'lesson'; index: number }
   | { k: 'final' }
-  | { k: 'record'; back: Screen };
+  | { k: 'record'; back: Screen }
+  | { k: 'online'; code?: string }
+  | { k: 'room'; host: OnlineHost };
+
+/** 画面を離れるときに片付ける対局（設定画面から戻る先も含む） */
+function disposeScreen(s: Screen): void {
+  if (s.k === 'game' || s.k === 'room') s.host.dispose();
+  if (s.k === 'settings') disposeScreen(s.back);
+}
+
+/** 招待リンク（#join=コード）で開かれたら、そのコードを取り出してURLから消す */
+function takeInviteCode(): string | null {
+  const code = codeFromHash(location.hash);
+  if (code) history.replaceState(null, '', location.pathname + location.search);
+  return code;
+}
 
 export function App() {
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
-  const [screen, setScreen] = useState<Screen>({ k: 'home' });
+  const [screen, setScreen] = useState<Screen>(() => {
+    const code = takeInviteCode();
+    if (!code) return { k: 'home' };
+    const seat = loadSeat(code);
+    return seat && seat.expiresAt > Date.now() ? { k: 'room', host: new OnlineHost(seat) } : { k: 'online', code };
+  });
+  const [online, setOnline] = useState(false);
+  const [seats, setSeats] = useState<SeatRecord[]>(() => listSeats());
   const [save, setSave] = useState<SavedGame | null>(() => loadSave());
   const [updateReady, setUpdateReady] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => onUpdateReady(setUpdateReady), []);
+  // オンライン対戦が使えるか（使えなくても端末内の対戦はそのまま遊べる）
+  useEffect(() => {
+    let alive = true;
+    void health().then((r) => alive && setOnline(r.ok && r.data.online));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  // アプリを開いたまま招待リンクを開いたとき
+  useEffect(() => {
+    const onHash = () => {
+      const code = takeInviteCode();
+      if (code) openRoom(code);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
   useEffect(() => {
     audio.setVolumes(settings.se, settings.bgm);
     document.documentElement.classList.toggle('reduce-motion', settings.reduceMotion);
   }, [settings]);
   useEffect(() => {
-    audio.setBgmWanted(screen.k === 'game' || screen.k === 'lesson' || screen.k === 'final');
+    audio.setBgmWanted(screen.k === 'game' || screen.k === 'lesson' || screen.k === 'final' || (screen.k === 'room' && !!screen.host.room?.match));
   }, [screen.k]);
   useEffect(() => {
     if (!notice) return;
@@ -76,11 +119,29 @@ export function App() {
 
   function goHome(): void {
     setScreen((cur) => {
-      if (cur.k === 'game') cur.host.dispose();
-      if (cur.k === 'settings' && cur.back.k === 'game') cur.back.host.dispose();
+      disposeScreen(cur);
       return { k: 'home' };
     });
     setSave(loadSave());
+    setSeats(listSeats());
+  }
+
+  function enterRoom(rec: SeatRecord): void {
+    audio.unlock();
+    setScreen((cur) => {
+      disposeScreen(cur);
+      return { k: 'room', host: new OnlineHost(rec) };
+    });
+  }
+
+  function openRoom(code: string): void {
+    const seat = loadSeat(code);
+    if (seat && seat.expiresAt > Date.now()) enterRoom(seat);
+    else
+      setScreen((cur) => {
+        disposeScreen(cur);
+        return { k: 'online', code };
+      });
   }
 
   function startLocal(mode: 'hotseat' | 'cpu', series: SeriesInfo, level?: CpuLevel, resume?: SavedGame): void {
@@ -126,7 +187,9 @@ export function App() {
         <Home
           save={save}
           updateReady={updateReady}
-          onlineAvailable={false}
+          onlineAvailable={online}
+          roomCode={seats[0]?.code ?? null}
+          onRoom={() => seats[0] && enterRoom(seats[0])}
           onTutorial={() => setScreen(loadTutorial().done.length === 0 ? { k: 'lesson', index: 0 } : { k: 'tutorial' })}
           onCpu={() => setScreen({ k: 'cpu' })}
           onFriend={() => setScreen({ k: 'friend' })}
@@ -178,7 +241,21 @@ export function App() {
       body = <RecordScreen settings={settings} onClose={() => setScreen(screen.back)} />;
       break;
     case 'friend':
-      body = <FriendSetup onHotseat={(names) => startLocal('hotseat', newSeries(names))} onBack={goHome} />;
+      body = <FriendSetup onHotseat={(names) => startLocal('hotseat', newSeries(names))} onOnline={() => setScreen({ k: 'online' })} onBack={goHome} />;
+      break;
+    case 'online':
+      body = (
+        <OnlineSetup
+          initialCode={screen.code}
+          name={settings.onlineName}
+          onName={(onlineName) => changeSettings({ ...loadSettings(), ...settings, onlineName })}
+          onEnter={enterRoom}
+          onBack={goHome}
+        />
+      );
+      break;
+    case 'room':
+      body = <RoomScreen host={screen.host} settings={settings} onExit={goHome} onOpenSettings={() => setScreen({ k: 'settings', back: screen })} />;
       break;
     case 'settings':
       body = (

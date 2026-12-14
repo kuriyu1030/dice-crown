@@ -4,7 +4,15 @@ import { decisiveLink, lastMoves, resultReason, resultTitle } from '../game/anal
 import type { GameHost, RematchView } from '../game/host.ts';
 import { CrownIcon } from './art.tsx';
 
-export function ResultView(props: { host: GameHost; rematch: RematchView | null; onReplay(i: number): void; onHide(): void; onExit(): void }) {
+export function ResultView(props: {
+  host: GameHost;
+  rematch: RematchView | null;
+  onReplay(i: number): void;
+  onHide(): void;
+  onExit(): void;
+  /** 招待ルームを出る */
+  onLeave?(): void;
+}) {
   const { host } = props;
   const s = host.state;
   const r = s.result!;
@@ -61,6 +69,11 @@ export function ResultView(props: { host: GameHost; rematch: RematchView | null;
             タイトルへ
           </button>
         </div>
+        {props.onLeave && (
+          <button type="button" class="btn btn-ghost btn-small" onClick={props.onLeave}>
+            ルームを出る
+          </button>
+        )}
       </div>
     </div>
   );

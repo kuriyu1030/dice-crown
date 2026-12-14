@@ -59,6 +59,8 @@ export interface GameViewProps {
   hideResult?: boolean;
   /** 操作できないときに行動欄の代わりに出す内容（遊び方の結果とボタンなど） */
   idleBar?: ComponentChildren;
+  /** 招待ルームを出る（対局中なら投了になる） */
+  onLeave?(): void;
   onOpenSettings?(): void;
 }
 
@@ -113,7 +115,12 @@ function lastMoveOf(timeline: readonly TimelineEntry[]): { from: Sq[]; to: Sq[] 
 export function GameView(props: GameViewProps) {
   const { host, settings } = props;
   const [, force] = useReducer((x: number) => x + 1, 0);
-  useEffect(() => host.subscribe(() => force(undefined)), [host]);
+  useEffect(() => {
+    const off = host.subscribe(() => force(undefined));
+    // 描画から購読までの間に届いた更新（通信対戦の応答など）を取りこぼさない
+    force(undefined);
+    return off;
+  }, [host]);
   const s = host.state;
   const me = host.controls();
   const view = host.viewSide();
@@ -128,7 +135,7 @@ export function GameView(props: GameViewProps) {
       const cur = box.v === s.version ? box.sel : EMPTY_SELECTION;
       return { v: s.version, sel: typeof next === 'function' ? next(cur) : next };
     });
-  const [sheet, setSheet] = useState<'none' | 'log' | 'menu' | 'resign'>('none');
+  const [sheet, setSheet] = useState<'none' | 'log' | 'menu' | 'resign' | 'leave'>('none');
   const [replayAt, setReplayAt] = useState<number | null>(null);
   const [banner, setBanner] = useState<{ text: string; key: number } | null>(null);
   const [learned, setLearned] = useState<number | null>(null);
@@ -556,8 +563,15 @@ export function GameView(props: GameViewProps) {
                   ? '中断してタイトルへ（続きから再開できます）'
                   : host.kind === 'lesson' || host.kind === 'practice'
                     ? '遊び方の一覧へ'
-                    : 'タイトルへ'}
+                    : host.kind === 'online'
+                      ? 'タイトルへ（ルームには戻れます・時計は進みます）'
+                      : 'タイトルへ'}
               </button>
+              {props.onLeave && (
+                <button type="button" class="btn btn-ghost" onClick={() => setSheet('leave')}>
+                  ルームを出る
+                </button>
+              )}
               <button type="button" class="btn btn-ghost" onClick={() => setSheet('none')}>
                 閉じる
               </button>
@@ -589,12 +603,37 @@ export function GameView(props: GameViewProps) {
           </div>
         </div>
       )}
+      {sheet === 'leave' && props.onLeave && (
+        <div class="sheet-backdrop" onClick={() => setSheet('none')}>
+          <div class="sheet" role="alertdialog" aria-label="ルームを出る確認" onClick={(e) => e.stopPropagation()}>
+            <h3>ルームを出ますか？</h3>
+            <p class="muted">{s.phase === 'play' ? '対局中に出ると投了になり、ルームは閉じます。' : 'ルームは閉じ、再戦はできなくなります。'}</p>
+            <div class="menu-row">
+              <button type="button" class="btn" onClick={() => setSheet('none')}>
+                やめる
+              </button>
+              <button
+                type="button"
+                class="btn btn-gold"
+                onClick={() => {
+                  setSheet('none');
+                  props.onLeave?.();
+                  props.onExit();
+                }}
+              >
+                出る
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {over && !resultHidden && (
         <ResultView
           host={host}
           onReplay={(i) => setReplayAt(i)}
           onHide={() => setResultHidden(true)}
           onExit={props.onExit}
+          onLeave={props.onLeave ? () => setSheet('leave') : undefined}
           rematch={rematch}
         />
       )}

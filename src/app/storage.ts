@@ -1,7 +1,7 @@
 /**
  * 端末内保存（localStorage）。設定・中断中の対局・対局履歴・遊び方の進み具合を別々のキーに保存する。
  * どれも { v: 版, data } の形。古い版は読み込み時に移行し、壊れたデータや未知の新しい版は捨てる。
- * 通信対戦の席情報は別キー（dc.seat.*）で、ここでは扱わない（net/seat.ts）。
+ * 通信対戦の席情報は別キー（dc.seat.*）で、ここでは扱わない（net/seats.ts）。
  * 外部へは何も送信しない。
  */
 import type { CpuLevel } from '../ai/cpu.ts';
@@ -38,6 +38,30 @@ function store(): KV | null {
 /** テスト用に保存先を差し替える */
 export function setStore(next: KV | null): void {
   kv = next;
+}
+
+/** 他の保存モジュール（席情報など）から使う */
+export function readJson(key: string): unknown {
+  return readRaw(key);
+}
+export function writeJson(key: string, value: unknown): boolean {
+  return writeRaw(key, value);
+}
+/** 指定の接頭辞を持つキーの一覧 */
+export function listKeys(prefix: string): string[] {
+  const s = store();
+  if (!s) return [];
+  const out: string[] = [];
+  try {
+    const ls = s as unknown as Storage;
+    for (let i = 0; i < ls.length; i++) {
+      const k = ls.key(i);
+      if (k && k.startsWith(prefix)) out.push(k);
+    }
+  } catch {
+    /* 列挙できない環境 */
+  }
+  return out;
 }
 
 function readRaw(key: string): unknown {
@@ -86,6 +110,8 @@ export interface Settings {
   rotateHotseat: boolean;
   /** 相手の攻撃範囲を常に表示 */
   showDanger: boolean;
+  /** 招待ルームで使う名前（この端末だけに保存） */
+  onlineName: string;
 }
 
 export const SETTINGS_VERSION = 2;
@@ -98,6 +124,7 @@ export const DEFAULT_SETTINGS: Settings = {
   coords: true,
   rotateHotseat: false,
   showDanger: false,
+  onlineName: '',
 };
 
 /** 版1（試作版）: 音は on/off のみ、漢字表示あり */
@@ -130,6 +157,7 @@ export function migrateSettings(raw: unknown): Settings {
     }
     out.se = clamp01(out.se);
     out.bgm = clamp01(out.bgm);
+    out.onlineName = out.onlineName.slice(0, 12);
     return out;
   }
   return base;
