@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"]
+  },
+  "include": [
+    "tools/**/*.ts",
+    "tests/**/*.ts",
+    "e2e/**/*.ts",
+    "src/engine/**/*.ts",
+    "src/ai/**/*.ts",
+    "src/shared/**/*.ts",
+    "worker/room-core.ts",
+    "vite.config.ts",
+    "vitest.config.ts",
+    "playwright.config.ts",
+    "eslint.config.js"
+  ],
+  "exclude": ["src/ai/worker.ts"]
+}

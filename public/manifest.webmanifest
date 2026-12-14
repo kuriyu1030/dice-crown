@@ -1,0 +1,21 @@
+{
+  "id": "/",
+  "name": "ダイスクラウン（仮称）",
+  "short_name": "ダイスクラウン",
+  "description": "盤上で使った技が自分の戦法として残る、2人対戦のボードゲーム。遊び方・CPU対戦・同じ端末の対戦は通信なしで遊べます。",
+  "lang": "ja",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#18203a",
+  "theme_color": "#1b2440",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

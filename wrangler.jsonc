@@ -1,0 +1,33 @@
+{
+  // DICE CROWN（仮称）専用の Worker。静的ファイル（dist）と /api/（招待ルーム）を1つで配信する。
+  // 無料プラン（Workers Free）の範囲で動かす前提。料金・制限は README の「無料枠」を参照。
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "dice-crown",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  // wrangler の利用状況を Cloudflare に送らない（この作品の設定。外部の分析は使わない）
+  "send_metrics": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // /api/ だけ Worker を通す（それ以外は静的配信のみで、Worker の実行回数を使わない）
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "RoomDO" },
+      { "name": "GATE", "class_name": "GateDO" }
+    ]
+  },
+  // 無料プランで使える SQLite 保存の Durable Object
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RoomDO", "GateDO"] }],
+  "vars": {
+    // "off" にするとオンライン対戦だけを止める（端末内の対戦は影響しない）
+    "ONLINE": "on"
+  },
+  // 対局内容や席の情報をログに残さない
+  "observability": { "enabled": false }
+}
