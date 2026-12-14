@@ -88,7 +88,10 @@ export function SettingsScreen(props: { settings: Settings; onChange(s: Settings
           )}
         </section>
         <p class="faint" style={{ fontSize: '0.75rem', margin: 0, textAlign: 'center' }}>
-          ルールの版 {RULES_VERSION}
+          ルールの版 {RULES_VERSION} ・{' '}
+          <a href="/licenses.txt" target="_blank" rel="noopener" style={{ color: 'inherit' }}>
+            ライセンス情報
+          </a>
         </p>
       </div>
     </main>

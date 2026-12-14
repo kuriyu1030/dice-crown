@@ -6,6 +6,8 @@
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  // wrangler の利用状況を Cloudflare に送らない（この作品の設定。外部の分析は使わない）
+  "send_metrics": false,
   "preview_urls": false,
   "assets": {
     "directory": "./dist",

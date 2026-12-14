@@ -89,6 +89,12 @@ test('遊び方の7課題を順に解き、最初の60秒以内に「使った�
   await solved(page);
   await page.getByTestId('lesson-next').click();
   await expect(page.getByText('最終問題（対局 #41057 第4ラウンド）')).toBeVisible();
+
+  // 7課題を終えたあとは一覧から入り、最初からやり直せる（個別の復習も一覧から選べる）
+  await page.goto('/');
+  await page.getByRole('button', { name: /遊び方/ }).click();
+  await expect(page.getByTestId('tutorial-start')).toHaveText('もう一度最初から');
+  await expect(page.locator('.lesson-list button')).toHaveCount(7);
 });
 
 test('#41057 最終問題: 合流で形を作り、後手の応手のあとで王を倒す', async ({ page }) => {

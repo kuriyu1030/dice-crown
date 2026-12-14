@@ -32,7 +32,7 @@ export function TutorialMenu(props: { onLesson(i: number): void; onFinal(): void
             1問1テーマで、実際に盤を動かして覚えます。いつでもスキップ・戻る・CPU戦へ移れます。
           </p>
           <button type="button" class="btn btn-primary" onClick={() => props.onLesson(next < 0 ? 0 : next)} data-testid="tutorial-start">
-            {next <= 0 ? '最初から始める' : next < 0 ? 'もう一度最初から' : `続きから（${next + 1}. ${LESSONS[next].title}）`}
+            {next < 0 ? 'もう一度最初から' : next === 0 ? '最初から始める' : `続きから（${next + 1}. ${LESSONS[next].title}）`}
           </button>
         </section>
         <ol class="lesson-list" style={{ listStyle: 'none', padding: 0, margin: 0 }}>

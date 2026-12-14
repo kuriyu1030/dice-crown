@@ -30,5 +30,7 @@ export default defineConfig({
   projects: [
     { name: 'online-chromium', use: { ...devices['Pixel 7'] } },
     { name: 'online-webkit', use: { ...devices['iPhone 14'] } },
+    // E2E_CHROME=1 のときだけ、端末にインストール済みの Google Chrome でも試す
+    ...(process.env.E2E_CHROME ? [{ name: 'online-installed-chrome', use: { ...devices['Desktop Chrome'], channel: 'chrome' } }] : []),
   ],
 });

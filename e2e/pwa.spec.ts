@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { chromium, expect, test } from '@playwright/test';
 import { playOneMove, seeded } from './helpers.ts';
 
 test('アプリの名前・アイコン・単独表示の設定がある', async ({ page, request }) => {
@@ -20,6 +20,29 @@ test('アプリの名前・アイコン・単独表示の設定がある', async
     expect(r.headers()['content-type'], src).toMatch(/image\/(png|svg\+xml)/);
   }
   await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', '/icons/apple-touch-icon.png');
+});
+
+test('Chrome がアプリとしてインストールできると判定する', async ({ browserName, baseURL }, testInfo) => {
+  test.skip(browserName !== 'chromium' || testInfo.project.name === 'phone-chromium', '判定は Chromium 系で1回だけ行う');
+  // シークレット扱いの文脈や簡易ヘッドレスでは判定が働かないため、通常のプロファイルで起動する
+  const ctx = await chromium.launchPersistentContext(testInfo.outputPath('profile'), { channel: testInfo.project.use.channel ?? 'chromium' });
+  try {
+    const page = ctx.pages()[0] ?? (await ctx.newPage());
+    const cdp = await ctx.newCDPSession(page);
+    const errors = async () => ((await cdp.send('Page.getInstallabilityErrors')) as { installabilityErrors: { errorId: string }[] }).installabilityErrors.map((e) => e.errorId);
+    // 判定が働いていることを先に確かめる（マニフェストの無いページは不可と出る）
+    await page.route(`${baseURL}/__plain.html`, (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><title>x</title><p>x</p>' }));
+    await page.goto(`${baseURL}/__plain.html`);
+    await expect.poll(errors).toContain('no-manifest');
+    await page.goto(`${baseURL}/`);
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+    });
+    await page.reload();
+    await expect.poll(errors).toEqual([]);
+  } finally {
+    await ctx.close();
+  }
 });
 
 test('一度開けば、通信なしで再起動して遊び方・CPU対戦・同じ端末の対戦ができる', async ({ page, context }) => {

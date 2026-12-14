@@ -87,6 +87,10 @@ test.describe('設定', () => {
     await expect(page.locator('html')).toHaveClass(/reduce-motion/);
     await page.locator('#se').fill('0');
     await expect(page.getByText('効果音 0%')).toBeVisible();
+    // 同梱ライブラリのライセンス全文を開ける
+    const license = page.getByRole('link', { name: 'ライセンス情報' });
+    await expect(license).toHaveAttribute('href', '/licenses.txt');
+    expect((await page.request.get('/licenses.txt')).status()).toBe(200);
     await page.getByRole('button', { name: '戻る' }).click();
     await page.reload();
     await expect(page.locator('html')).toHaveClass(/reduce-motion/);

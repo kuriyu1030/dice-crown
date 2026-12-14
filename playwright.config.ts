@@ -28,5 +28,9 @@ export default defineConfig({
     { name: 'phone-chromium', use: { ...devices['Pixel 7'] }, testIgnore: /online/ },
     { name: 'iphone-webkit', use: { ...devices['iPhone 14'] }, testIgnore: /online/ },
     { name: 'desktop-chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 720 } }, testIgnore: /online/ },
+    // E2E_CHROME=1 のときだけ、端末にインストール済みの Google Chrome でも試す（Chrome が無い環境では付けない）
+    ...(process.env.E2E_CHROME
+      ? [{ name: 'installed-chrome', use: { ...devices['Desktop Chrome'], channel: 'chrome', viewport: { width: 1280, height: 720 } }, testIgnore: /online/ }]
+      : []),
   ],
 });
