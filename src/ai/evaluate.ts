@@ -8,6 +8,7 @@ import {
   attackTargets,
   chebyshev,
   currentSide,
+  roundStarter,
   kingOf,
   sanctuaryAttacker,
   sanctuaryBlockers,
@@ -27,9 +28,30 @@ const FACE_KEEP: Record<number, number> = { 1: 6, 2: 10, 3: 16, 4: 30, 5: 20, 6:
 /** 次のラウンドの出目が分からないときに、攻撃（4か反転した3）がある確率の目安 */
 const UNKNOWN_ATTACK = 0.78;
 
+/**
+ * 自動対戦で試す性格（自分の駒・自分の王にだけ掛かる係数）。通常のCPUは NEUTRAL。
+ * center = 中央・聖域、chase = 敵王への接近と圧力、guard = 自王の守り。
+ */
+export interface Style {
+  center: number;
+  chase: number;
+  guard: number;
+  /** 覚えた技の価値を技ごとの表でなく一律にする（評価の癖と札の性質を切り分ける比較用） */
+  flatTech?: boolean;
+}
+export const NEUTRAL: Style = Object.freeze({ center: 1, chase: 1, guard: 1 });
+export const STYLES = Object.freeze({
+  center: Object.freeze({ center: 2.2, chase: 0.7, guard: 1 }),
+  chase: Object.freeze({ center: 0.6, chase: 2.2, guard: 0.8 }),
+  guard: Object.freeze({ center: 0.8, chase: 0.7, guard: 2.2 }),
+  flat: Object.freeze({ center: 1, chase: 1, guard: 1, flatTech: true }),
+}) satisfies Record<string, Style>;
+const FLAT_TECH_VALUE = 43;
+
 export interface EvalOptions {
   /** 相手・自分の次の攻撃を見積もるか（入門は見ない） */
   threats: boolean;
+  style?: Style;
 }
 
 /** side の次の1手で攻撃できる見込み（0〜1）。 */
@@ -76,10 +98,12 @@ export function evaluate(s: GameState, me: Side, opts: EvalOptions = { threats: 
     return r.winner === me ? WIN - s.ply : -WIN + s.ply;
   }
   let v = 0;
+  const st = opts.style ?? NEUTRAL;
   const kings = [kingOf(s, 0), kingOf(s, 1)];
   for (const p of s.pieces) {
     if (p.sq < 0) continue;
-    const sign = p.side === me ? 1 : -1;
+    const mine = p.side === me;
+    const sign = mine ? 1 : -1;
     if (p.kind === 'K') {
       v += sign * p.hp * KING_HP_VALUE;
       continue;
@@ -87,11 +111,11 @@ export function evaluate(s: GameState, me: Side, opts: EvalOptions = { threats: 
     let pv = KIND_VALUE[p.kind];
     const enemyKing = kings[1 - p.side];
     // 中央と敵王への接近
-    pv -= chebyshev(p.sq, D4) * 7;
-    pv -= chebyshev(p.sq, enemyKing.sq) * 5;
-    if (SANCTUARY_GUARDS.includes(p.sq)) pv += 14;
+    pv -= chebyshev(p.sq, D4) * 7 * (mine ? st.center : 1);
+    pv -= chebyshev(p.sq, enemyKing.sq) * 5 * (mine ? st.chase : 1);
+    if (SANCTUARY_GUARDS.includes(p.sq)) pv += 14 * (mine ? st.center : 1);
     const ownKing = kings[p.side];
-    if (chebyshev(p.sq, ownKing.sq) === 1) pv += 10;
+    if (chebyshev(p.sq, ownKing.sq) === 1) pv += 10 * (mine ? st.guard : 1);
     v += sign * pv;
   }
   // 王の周りの敵
@@ -99,7 +123,7 @@ export function evaluate(s: GameState, me: Side, opts: EvalOptions = { threats: 
     const k = kings[side];
     let near = 0;
     for (const p of s.pieces) if (p.sq >= 0 && p.side !== side && p.kind !== 'K' && chebyshev(p.sq, k.sq) <= 2) near++;
-    v += (side === me ? -1 : 1) * near * 28;
+    v += side === me ? -near * 28 * st.guard : near * 28 * st.chase;
   }
   // 聖域
   const d4 = s.board[D4];
@@ -107,14 +131,14 @@ export function evaluate(s: GameState, me: Side, opts: EvalOptions = { threats: 
     const p = s.pieces[d4];
     if (p.kind !== 'K') {
       const open = sanctuaryBlockers(s, p.side).length === 0;
-      v += (p.side === me ? 1 : -1) * (open ? 150 : 45);
+      v += p.side === me ? (open ? 150 : 45) * st.center : -(open ? 150 : 45);
     }
   }
   // 記録と反転・残りダイス
   for (const side of [0, 1] as const) {
     const sign = side === me ? 1 : -1;
     const ps = s.players[side];
-    for (const t of ps.records) if (t !== null) v += sign * TECH_VALUE[t];
+    for (const t of ps.records) if (t !== null) v += sign * (st.flatTech ? FLAT_TECH_VALUE : TECH_VALUE[t]);
     if (s.phase === 'play') {
       let left = 0;
       for (const d of ps.dice) {
@@ -126,12 +150,13 @@ export function evaluate(s: GameState, me: Side, opts: EvalOptions = { threats: 
     }
   }
   if (opts.threats) {
-    const mover: Side = s.phase === 'play' ? currentSide(s) : 0;
+    // 配札待ちなら、次のラウンドで最初に指す側
+    const mover: Side = s.phase === 'play' ? currentSide(s) : roundStarter(s.config, s.round + 1);
     const waiter = (1 - mover) as Side;
     const gM = bestAttackGain(s, mover) * attackChance(s, mover);
     const gW = bestAttackGain(s, waiter) * attackChance(s, waiter) * 0.35;
-    v += (mover === me ? 1 : -1) * gM * 0.9;
-    v += (waiter === me ? 1 : -1) * gW;
+    v += mover === me ? gM * 0.9 : -gM * 0.9 * st.guard;
+    v += waiter === me ? gW : -gW * st.guard;
   }
   return v;
 }

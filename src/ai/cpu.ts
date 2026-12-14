@@ -17,13 +17,23 @@ import {
   type Side,
 } from '../engine/index.ts';
 import { sampleNextDeal } from './deck.ts';
-import { WIN, evaluate } from './evaluate.ts';
+import { NEUTRAL, STYLES, WIN, evaluate, type Style } from './evaluate.ts';
+
+/** CPUの考え方の版（自動対戦の記録に残し、変わったら打ち直しの一致を求めない） */
+export const CPU_VERSION = '1.1.0';
 
 export type CpuLevel = 'beginner' | 'standard' | 'advanced';
 export const CPU_LEVEL_NAME: Record<CpuLevel, string> = { beginner: '入門', standard: '標準', advanced: '上級' };
+/** 自動対戦だけで使う性格つきCPU（標準の読みで、評価の重みだけが違う）。対戦メニューには出さない。 */
+export type CpuStyle = keyof typeof STYLES;
+export type CpuKind = CpuLevel | CpuStyle;
+export const CPU_KIND_NAME: Record<CpuKind, string> = { ...CPU_LEVEL_NAME, center: '中央狙い', chase: '王を追う', guard: '守備優先', flat: '技の価値を一律' };
+export const CPU_KINDS = Object.keys(CPU_KIND_NAME) as CpuKind[];
 
 export interface CpuOptions {
   level: CpuLevel;
+  /** 評価の性格（既定は通常の重み） */
+  style?: Style;
   rng: Rng;
   /** 公開済みの配札（ラウンドをまたぐ見込みに使う） */
   history?: readonly DealEvent[];
@@ -57,12 +67,18 @@ function dedupe(s: GameState, side: Side, acts: Action[]): Action[] {
   return out;
 }
 
-function scoreAll(s: GameState, side: Side, threats: boolean): Scored[] {
+function scoreAll(s: GameState, side: Side, threats: boolean, style: Style = NEUTRAL): Scored[] {
   const acts = dedupe(s, side, legalActions(s));
   return acts.map((a) => {
     const after = applyLegal(s, side, a);
-    return { a, after, v: evaluate(after, side, { threats }) };
+    return { a, after, v: evaluate(after, side, { threats, style }) };
   });
+}
+
+/** CPUの種類から読みの深さと性格を決める */
+export function cpuOptionsFor(kind: CpuKind, rng: Rng): CpuOptions {
+  if (kind === 'beginner' || kind === 'standard' || kind === 'advanced') return { level: kind, rng };
+  return { level: 'standard', style: STYLES[kind], rng };
 }
 
 export function chooseAction(s: GameState, opts: CpuOptions): Action {
@@ -72,7 +88,7 @@ export function chooseAction(s: GameState, opts: CpuOptions): Action {
     case 'beginner':
       return beginner(s, side, opts.rng);
     case 'standard':
-      return standard(s, side, opts.rng);
+      return standard(s, side, opts.rng, opts.style);
     case 'advanced':
       return advanced(s, side, opts);
   }
@@ -89,8 +105,8 @@ function beginner(s: GameState, side: Side, rng: Rng): Action {
   return list[0].a;
 }
 
-function standard(s: GameState, side: Side, rng: Rng): Action {
-  const list = scoreAll(s, side, true);
+function standard(s: GameState, side: Side, rng: Rng, style?: Style): Action {
+  const list = scoreAll(s, side, true, style);
   let best = list[0];
   let bestV = -Infinity;
   for (const x of list) {
@@ -136,6 +152,8 @@ function advanced(s: GameState, side: Side, opts: CpuOptions): Action {
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
     if (i > 0 && now() > deadline) break;
+    // ゆらぎは先に決め、打ち切りの基準にも含める（打ち切った上限値にゆらぎを足して誤って選ばないように）
+    const nz = noise(opts.rng, 2);
     let v: number;
     if (c.after.phase === 'over') {
       v = evaluate(c.after, side);
@@ -151,9 +169,9 @@ function advanced(s: GameState, side: Side, opts: CpuOptions): Action {
     } else if (currentSide(c.after) === side) {
       v = c.v;
     } else {
-      v = minReply(c.after, side, bestV);
+      v = minReply(c.after, side, bestV - nz);
     }
-    v += noise(opts.rng, 2);
+    v += nz;
     if (v > bestV) {
       bestV = v;
       best = c;

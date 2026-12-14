@@ -9,7 +9,7 @@ export interface PositionSpec {
   place: Record<PieceId, string>;
   hp?: Partial<Record<PieceId, number>>;
   round?: number;
-  /** このラウンドで終わった手数（手番 = turn % 2） */
+  /** このラウンドで終わった手数（標準ルールでは手番 = turn % 2） */
   turn?: number;
   dice?: [number[], number[]];
   /** 使用済みにするダイスの位置（左から0） */

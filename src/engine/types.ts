@@ -79,6 +79,11 @@ export interface RulesConfig {
   /** 第2ラウンド以降の配り方 */
   dealMode: 'standard' | 'twoCommon' | 'twoPersonal';
   maxRounds: number;
+  /**
+   * 比較実験用（メニューには出さない）。各ラウンドの最初の手番。
+   * 'first' または未指定 = 標準（常に先手から）、'alternate' = 偶数ラウンドは後手から。
+   */
+  starter?: 'first' | 'alternate';
 }
 
 export interface GameState {
@@ -89,7 +94,7 @@ export interface GameState {
   version: number;
   /** 現在のラウンド（配札前は 0） */
   round: number;
-  /** このラウンドで終わった手数 0..8。手番 = turn % 2 */
+  /** このラウンドで終わった手数 0..8。手番は currentSide()（標準では turn % 2） */
   turn: number;
   phase: Phase;
   /** 固定順 14体（先手7・後手7） */

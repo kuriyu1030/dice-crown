@@ -55,8 +55,13 @@ export function createGame(matchId: string, config: RulesConfig = STANDARD_CONFI
   };
 }
 
+/** そのラウンドで最初に指す側（標準は常に先手。比較実験の 'alternate' では偶数ラウンドが後手） */
+export function roundStarter(config: RulesConfig, round: number): Side {
+  return config.starter === 'alternate' && round % 2 === 0 ? 1 : 0;
+}
+
 export function currentSide(s: GameState): Side {
-  return (s.turn % 2) as Side;
+  return ((roundStarter(s.config, s.round) + s.turn) % 2) as Side;
 }
 export function other(side: Side): Side {
   return (1 - side) as Side;
