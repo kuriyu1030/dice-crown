@@ -80,7 +80,14 @@ export function applyAct(s: GameState, side: Side, raw: Action): GameState {
   if (side !== currentSide(s)) throw new RuleError('turn', '手番ではありません');
   const a = findLegal(s, raw);
   if (!a) throw new RuleError('illegal', '合法手ではありません');
+  return applyLegal(s, side, a);
+}
 
+/**
+ * 合法と分かっている行動を適用する（CPUの探索用）。
+ * 引数は legalActions / actionsForDie が返したものに限る。外部からの入力には applyAct を使う。
+ */
+export function applyLegal(s: GameState, side: Side, a: Action): GameState {
   const n = cloneState(s);
   const ps = n.players[side];
   const die = ps.dice.find((d) => d.id === a.die)!;
