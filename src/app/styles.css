@@ -878,9 +878,18 @@ button {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
+.nowrap {
+  white-space: nowrap;
+}
+/* 入りきらないときだけ次の行に回し、右寄せのまま見せる */
+.hand-label > .nowrap {
+  margin-left: auto;
+}
 .hand-label {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
+  gap: 2px 8px;
   font-size: 0.7rem;
   color: var(--text-dim);
   letter-spacing: 0.08em;
@@ -941,6 +950,9 @@ button {
   display: grid;
   place-items: center;
   font-size: 0.75rem;
+  text-align: center;
+  /* 文字を大きくしても「空／き」のように語の途中で折り返さない */
+  word-break: keep-all;
 }
 .tcard .body {
   display: grid;
