@@ -431,9 +431,10 @@ export function GameView(props: GameViewProps) {
             <div class="hand-label">
               <span class="pname" style={{ fontSize: '0.72rem' }}>
                 <SideMark side={traySide} />
-                <span class="who">{host.names[traySide]}</span>（{SIDE_NAME[traySide]}）の札
+                <span class="who">{host.names[traySide]}</span>
+                <span class="nowrap">（{SIDE_NAME[traySide]}）の札</span>
               </span>
-              <span>覚えた技 {ps.records.filter(Boolean).length}/{ps.records.length}</span>
+              <span class="nowrap">覚えた技 {ps.records.filter(Boolean).length}/{ps.records.length}</span>
             </div>
             <div class="hand">
               {common.map((c) => {
