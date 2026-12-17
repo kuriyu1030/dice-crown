@@ -12,7 +12,9 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
+    // 画面は / だけ（招待リンクは # 以降を使う）。無いファイルには必ず 404 を返す。
+    // ここで画面の HTML を 200 で返すと、公開の切り替わり中に JS の代わりの HTML が1年保存されてしまう
+    "not_found_handling": "404-page",
     // /api/ だけ Worker を通す（それ以外は静的配信のみで、Worker の実行回数を使わない）
     "run_worker_first": ["/api/*"]
   },

@@ -114,6 +114,9 @@ async function main(): Promise<void> {
   console.log(`対象: ${BASE}`);
   const h = (await (await fetch(`${BASE}/api/health`)).json()) as { ok: boolean; online: boolean };
   check(h.ok && h.online, '/api/health がオンライン可を返す');
+  // 無いファイルに画面の HTML を 200 で返すと、公開の切り替わり中に誤った中身が端末へ長く残る
+  const missing = await fetch(`${BASE}/assets/index-missing.js`);
+  check(missing.status === 404 && !/immutable|max-age=[1-9]/.test(missing.headers.get('Cache-Control') ?? ''), `無いファイルは 404 で、端末に残させない（${missing.status} ${missing.headers.get('Cache-Control') ?? 'Cache-Controlなし'}）`);
   check((await post('/api/rooms', { name: 'x' }, 'https://example.invalid')).status === 403, '別オリジンからのルーム作成を拒否');
 
   const A = (await post('/api/rooms', { name: '確認A' })).body as unknown as SeatGrant;
