@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SeededRng, currentSide, legalActions, type Action } from '../../src/engine/index.ts';
+import { SeededRng, START_TECHS, legalActions, type Action, type Slot } from '../../src/engine/index.ts';
 import { CLOCK_BONUS_MS, CLOCK_INITIAL_MS, type ClientMsg, type Seat } from '../../src/shared/protocol.ts';
 import {
   CLOSED_GRACE_MS,
@@ -41,7 +41,7 @@ function readyRoom(): RoomData {
 function nextMove(room: RoomData): { seat: Seat; a: Action; version: number } {
   const m = room.match!;
   const s = matchState(m);
-  const seat = sideSeat(m, currentSide(s));
+  const seat = sideSeat(m, s.turn);
   return { seat, a: legalActions(s)[0], version: s.version };
 }
 
@@ -65,14 +65,13 @@ describe('招待ルームの規則', () => {
     expect(view).not.toContain('secret-hash');
   });
 
-  it('2人とも準備すると始まり、出目と配札はサーバーが作る（山は表示用に含めない）', () => {
+  it('2人とも準備すると始まり、ダイスと技石はサーバーが決める', () => {
     const room = readyRoom();
     const m = room.match!;
-    expect(m.events[0].e).toBe('deal');
+    expect(m.events[0].e).toBe('start');
     expect(m.clock.remain).toEqual([CLOCK_INITIAL_MS, CLOCK_INITIAL_MS]);
     expect(m.clock.running).toBe(0);
     const view = roomView(room, BOTH, T);
-    expect(JSON.stringify(view)).not.toContain('decks');
     expect(view.match!.events).toHaveLength(m.events.length);
   });
 
@@ -82,7 +81,7 @@ describe('招待ルームの規則', () => {
     handle(room, 0, { t: 'ready', ready: true }, ctx(), [true, false]);
     handle(room, 1, { t: 'ready', ready: true }, ctx(), [false, true]);
     expect(room.phase).toBe('waiting');
-    const r = handle(room, 0, { t: 'hello', v: 1, secret: 'x' }, ctx(), BOTH);
+    const r = handle(room, 0, { t: 'hello', v: 2, secret: 'x' }, ctx(), BOTH);
     expect(room.phase).toBe('playing');
     expect(kinds(r.intents)).toContain('room');
   });
@@ -105,7 +104,7 @@ describe('招待ルームの規則', () => {
     const r2 = act(room, seat, a, version, 'dup');
     expect(room.match!.events.length).toBe(n);
     expect(r2.intents).toEqual([{ k: 'events', from: (r1.intents[0] as { from: number }).from, opId: 'dup', to: seat }]);
-    const other = legalActions(matchState(room.match!))[0];
+    const other = { ...a, to: a.to + 1 };
     const r3 = act(room, seat, other, version, 'dup');
     expect(kinds(r3.intents)).toEqual(['reject:op-conflict']);
   });
@@ -116,7 +115,7 @@ describe('招待ルームの規則', () => {
     const snapshot = JSON.stringify(room.match!.events);
     expect(kinds(act(room, seat, a, version - 1).intents)).toEqual(['reject:stale-version', 'full']);
     expect(kinds(act(room, (1 - seat) as Seat, a, version).intents)).toEqual(['reject:not-your-turn', 'full']);
-    expect(kinds(act(room, seat, { ...a, die: 'zz' }, version).intents)).toEqual(['reject:illegal']);
+    expect(kinds(act(room, seat, { ...a, slot: 2 as Slot, to: 48 }, version).intents)).toEqual(['reject:illegal']);
     expect(JSON.stringify(room.match!.events)).toBe(snapshot);
   });
 
@@ -159,7 +158,7 @@ describe('招待ルームの規則', () => {
     const m1 = nextMove(room);
     act(room, m1.seat, m1.a, m1.version);
     expect(authenticate(room, m1.seat === 0 ? 'h0' : 'h1')).toBe(m1.seat);
-    const r = handle(room, m1.seat, { t: 'hello', v: 1, secret: 'x' }, ctx(), BOTH);
+    const r = handle(room, m1.seat, { t: 'hello', v: 2, secret: 'x' }, ctx(), BOTH);
     expect(r.intents).toEqual([{ k: 'full', to: m1.seat }]);
     const view = roomView(room, BOTH, T);
     expect(view.match!.events.length).toBe(room.match!.events.length);
@@ -181,7 +180,7 @@ describe('招待ルームの規則', () => {
     expect(room.match!.matchId).not.toBe(old.matchId);
     expect(room.match!.firstSeat).toBe(1 - old.firstSeat);
     expect(room.match!.game).toBe(2);
-    expect(matchState(room.match!).players.every((p) => p.records.every((x) => x === null))).toBe(true);
+    expect(matchState(room.match!).hands.every((h) => h.techs.join() === START_TECHS.join())).toBe(true);
     const stale = handle(room, 0, { t: 'act', matchId: old.matchId, version: 1, opId: op(), a: nextMove(room).a }, ctx(), BOTH);
     expect(kinds(stale.intents)).toEqual(['reject:stale-match']);
     expect(kinds(handle(room, 0, { t: 'rematch', matchId: room.match!.matchId, want: true }, ctx(), BOTH).intents)).toEqual(['reject:in-progress']);
@@ -215,5 +214,15 @@ describe('招待ルームの規則', () => {
     joinRoom(r2, 'b', 'h1', t0 + 1000);
     expect(r2.expiresAt).toBe(t0 + 1000 + IDLE_TTL_MS);
     expect(kinds(tick(r2, r2.expiresAt).intents)).toEqual(['closed']);
+  });
+
+  it('ダイスを自分で決めようとしても、サーバーが決めた結果だけが記録される', () => {
+    const room = readyRoom();
+    const { seat, a, version } = nextMove(room);
+    const cheat = { ...a, roll: [2, 2, 2], dice: [2, 2, 2] } as Action;
+    act(room, seat, cheat, version);
+    const ev = room.match!.events.at(-1)!;
+    expect(ev.e).toBe('act');
+    expect(JSON.stringify((ev as { a: Action }).a)).not.toMatch(/roll|dice/);
   });
 });

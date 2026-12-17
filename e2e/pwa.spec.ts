@@ -67,31 +67,31 @@ test('一度開けば、通信なしで再起動して遊び方・CPU対戦・�
 
   await context.setOffline(true);
   await page.reload();
-  await expect(page.getByRole('button', { name: /CPU対戦/ })).toBeVisible();
+  await expect(page.getByTestId('home-cpu')).toBeVisible();
 
-  // 遊び方（初回は1問目へ直行）
-  await page.getByRole('button', { name: /遊び方/ }).click();
-  await expect(page.locator('.lesson-title')).toBeVisible();
+  // 遊び方
+  await page.getByTestId('home-tutorial').click();
+  await expect(page.getByTestId('message')).toContainText('敵を取ってみよう');
 
   // CPU対戦（CPU は Web Worker で考える）
   await page.goto('/');
-  await page.getByRole('button', { name: /CPU対戦/ }).click();
-  await page.getByRole('button', { name: '先手（藍）' }).click();
+  await page.getByTestId('home-cpu').click();
+  await page.getByRole('radio', { name: '先手（青）' }).click();
   await page.getByTestId('start-cpu').click();
-  await expect(page.locator('.turn-banner')).toHaveText('あなたの番');
-  expect(await playOneMove(page, seeded(3))).toBe(true);
-  await expect(page.locator('.game-head .chip').first()).toHaveText('R1・3/8', { timeout: 15000 });
+  await expect(page.getByTestId('turn')).toHaveText('あなたの番');
+  await playOneMove(page, seeded(3));
+  await expect(page.locator('.game')).toHaveAttribute('data-ply', '2', { timeout: 15000 });
 
   // 同じ端末の対戦
   await page.goto('/');
-  await page.getByRole('button', { name: /友達と対戦/ }).click();
+  await page.getByTestId('home-friend').click();
   await page.getByTestId('start-hotseat').click();
-  await expect(page.locator('.turn-banner')).toHaveText('先手の番');
+  await expect(page.locator('.game')).toHaveAttribute('data-ply', '0');
 
   // 招待ルームは通信が必要なことを案内する（端末内の対戦は使える）
   await page.goto('/');
-  await page.getByRole('button', { name: /友達と対戦/ }).click();
-  await page.getByRole('button', { name: '部屋を作る・参加する' }).click();
+  await page.getByTestId('home-friend').click();
+  await page.getByTestId('open-online').click();
   await expect(page.locator('.panel.warn')).toContainText('通信なしで遊べます');
   await expect(page.getByTestId('room-create')).toBeDisabled();
   await context.setOffline(false);

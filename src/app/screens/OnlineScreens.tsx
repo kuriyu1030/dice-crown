@@ -93,7 +93,7 @@ export function OnlineSetup(props: {
           <div class="panel warn" role="status">
             {availMsg}
             <br />
-            CPU対戦と同じ端末の対戦は、通信なしで遊べます。
+            CPUとの対戦と、同じ端末の対戦は、通信なしで遊べます。
           </div>
         )}
         {seats.length > 0 && (

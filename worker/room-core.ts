@@ -1,22 +1,9 @@
 /**
  * 招待ルームの規則（Cloudflare の API に依存しない純粋なロジック）。
  * Durable Object（worker/room.ts）はこの関数を呼び、保存と送信だけを行う。
- * 状態の検証・出目と配札・時計の判定はすべてここ（サーバー側）で行い、クライアントの申告を信用しない。
+ * 状態の検証・ダイスと技石・時計の判定はすべてここ（サーバー側）で行い、クライアントの申告を信用しない。
  */
-import {
-  RandomDealer,
-  STANDARD_CONFIG,
-  applyEvent,
-  createGame,
-  currentSide,
-  findLegal,
-  nextAutoEvent,
-  type DeckSnapshot,
-  type GameEvent,
-  type GameState,
-  type Rng,
-  type Side,
-} from '../src/engine/index.ts';
+import { applyEvent, dealStart, findLegal, replay, rollFor, type GameEvent, type GameState, type Rng, type Side } from '../src/engine/index.ts';
 import {
   CLOCK_BONUS_MS,
   CLOCK_INITIAL_MS,
@@ -57,8 +44,6 @@ export interface MatchData {
   game: number;
   firstSeat: Seat;
   events: GameEvent[];
-  /** 未来の山（非公開。クライアントへは送らない） */
-  deck: DeckSnapshot;
   clock: ClockData;
 }
 
@@ -97,7 +82,7 @@ export type Intent =
 
 export interface Ctx {
   now: number;
-  /** 出目・配札・先手決めの乱数（本番は暗号論的乱数） */
+  /** ダイス・技石・先手決めの乱数（本番は暗号論的乱数） */
   rng: Rng;
   /** 持ち時間の初期値（手元の試験だけで短くする。未指定は5分） */
   clockMs?: number;
@@ -142,7 +127,7 @@ function touch(room: RoomData, now: number): void {
   room.expiresAt = Math.min(limit, room.seats[1] ? now + IDLE_TTL_MS : room.createdAt + WAIT_TTL_MS);
 }
 
-// ───────── 表示用（秘密と山は含めない） ─────────
+// ───────── 表示用（席の秘密は含めない） ─────────
 
 export function clockSnapshot(c: ClockData, now: number): ClockSnapshot {
   const remain: [number, number] = [c.remain[0], c.remain[1]];
@@ -168,7 +153,7 @@ export function roomView(room: RoomData, connected: readonly [boolean, boolean],
   };
 }
 
-/** 処理結果（intents）のうち、その席に送る通知。席の秘密や山札は含めない */
+/** 処理結果（intents）のうち、その席に送る通知。席の秘密は含めない */
 export function messagesFor(room: RoomData, intents: readonly Intent[], seat: Seat, connected: readonly [boolean, boolean], now: number): ServerMsg[] {
   const out: ServerMsg[] = [];
   for (const it of intents) {
@@ -208,28 +193,13 @@ export function sideSeat(m: MatchData, side: Side): Seat {
 }
 
 export function matchState(m: MatchData): GameState {
-  let s = createGame(m.matchId, STANDARD_CONFIG);
-  for (const ev of m.events) s = applyEvent(s, ev);
-  return s;
+  return replay(m.matchId, m.events);
 }
 
 function randomHex(rng: Rng, n: number): string {
   let out = '';
   while (out.length < n) out += rng.u32().toString(16).padStart(8, '0');
   return out.slice(0, n);
-}
-
-/** 自動のイベント（配札・自動放棄）を進め、山の状態を保存する */
-function settle(m: MatchData, s: GameState, rng: Rng): GameState {
-  const dealer = new RandomDealer(rng, STANDARD_CONFIG, m.deck);
-  for (let guard = 0; guard < 64 && s.phase !== 'over'; guard++) {
-    const ev: GameEvent | null = s.phase === 'deal' ? dealer.next(s) : nextAutoEvent(s);
-    if (!ev) break;
-    s = applyEvent(s, ev);
-    m.events.push(ev);
-  }
-  m.deck = dealer.snapshot();
-  return s;
 }
 
 function startMatch(room: RoomData, ctx: Ctx): void {
@@ -241,13 +211,9 @@ function startMatch(room: RoomData, ctx: Ctx): void {
     matchId: `${room.code}-${game}-${randomHex(ctx.rng, 8)}`,
     game,
     firstSeat,
-    events: [],
-    deck: { decks: {} },
-    clock: { remain: [ctx.clockMs ?? CLOCK_INITIAL_MS, ctx.clockMs ?? CLOCK_INITIAL_MS], running: null, turnStart: ctx.now },
+    events: [dealStart(ctx.rng)],
+    clock: { remain: [ctx.clockMs ?? CLOCK_INITIAL_MS, ctx.clockMs ?? CLOCK_INITIAL_MS], running: 0, turnStart: ctx.now },
   };
-  const s = settle(m, createGame(m.matchId, STANDARD_CONFIG), ctx.rng);
-  m.clock.running = s.phase === 'play' ? currentSide(s) : null;
-  m.clock.turnStart = ctx.now;
   room.match = m;
   room.phase = 'playing';
   for (const st of room.seats) if (st) st.wantsRematch = false;
@@ -336,7 +302,7 @@ const REJECT_TEXT: Record<RejectCode, string> = {
   'stale-match': '前の対局への操作です。',
   'stale-version': '盤面が更新されています。最新の状態に合わせました。',
   'not-your-turn': '相手の手番です。',
-  illegal: 'その行動は今はできません。',
+  illegal: 'その手は今は指せません。',
   'op-conflict': '同じ操作番号で別の内容が送られました。',
   'game-over': 'この対局はもう終わっています。',
   'in-progress': '対局中は再戦を申し込めません。',
@@ -434,18 +400,17 @@ export function handle(room: RoomData, seat: Seat, msg: ClientMsg, ctx: Ctx, con
         if (code === 'stale-version' || code === 'not-your-turn') out.push({ k: 'full', to: seat });
         return { intents: out, changed: true };
       };
-      if (s.phase !== 'play' || currentSide(s) !== side) return fail('not-your-turn');
+      if (s.phase !== 'play' || s.turn !== side) return fail('not-your-turn');
       if (msg.version !== s.version) return fail('stale-version');
       const legal = findLegal(s, msg.a);
       if (!legal) return fail('illegal');
       // 時計: 使った時間を引き、時間内に確定した合法手なので +3秒
       const c = m.clock;
       c.remain[side] = Math.max(0, c.remain[side] - (ctx.now - c.turnStart)) + CLOCK_BONUS_MS;
-      const ev: GameEvent = { e: 'act', side, a: legal };
+      const ev = rollFor(s, legal, ctx.rng);
       s = applyEvent(s, ev);
       m.events.push(ev);
-      s = settle(m, s, ctx.rng);
-      c.running = s.phase === 'play' ? currentSide(s) : null;
+      c.running = s.phase === 'play' ? s.turn : null;
       c.turnStart = ctx.now;
       finish(room, s);
       rememberOp(room, { opId: msg.opId, seat, key: opKey(msg), matchId: m.matchId, from });

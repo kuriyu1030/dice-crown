@@ -1,21 +1,8 @@
 /**
- * 対局画面に状態を渡す「ホスト」。端末内（同端末・CPU・練習）と通信対戦で同じ形にする。
- * 画面はホストの state / timeline を読み、submit で行動を送るだけ。ルールの判定はエンジンが行う。
+ * 対局画面に状態を渡す「ホスト」。端末内（同じ端末・CPU・遊び方）と通信対戦で同じ形にする。
+ * 画面はホストの state / timeline を読み、submit で手を送るだけ。ルールの判定はエンジンが行う。
  */
-import {
-  advance,
-  applyEvent,
-  createGame,
-  currentSide,
-  nextAutoEvent,
-  STANDARD_CONFIG,
-  type Action,
-  type Dealer,
-  type GameEvent,
-  type GameState,
-  type RulesConfig,
-  type Side,
-} from '../../engine/index.ts';
+import { applyEvent, createGame, dealStart, rollFor, type Action, type GameEvent, type GameState, type Rng, type Side } from '../../engine/index.ts';
 
 export interface TimelineEntry {
   ev: GameEvent;
@@ -32,16 +19,14 @@ export interface ClockView {
 }
 
 export interface RematchView {
-  /** ボタンの表示 */
   label: string;
-  /** 押せるか */
   enabled: boolean;
   /** 補足（相手の同意待ちなど） */
   note?: string;
   request(): void;
 }
 
-export type HostKind = 'hotseat' | 'cpu' | 'online' | 'lesson' | 'practice';
+export type HostKind = 'hotseat' | 'cpu' | 'online' | 'lesson';
 
 export interface GameHost {
   readonly kind: HostKind;
@@ -53,79 +38,56 @@ export interface GameHost {
   controls(): Side | null;
   /** 盤の下側に置く側 */
   viewSide(): Side;
-  /** この端末の利用者の側（同端末対戦は null） */
+  /** この端末の利用者の側（同じ端末の対戦は null） */
   mySide(): Side | null;
   submit(side: Side, a: Action): void;
   resign(side: Side): void;
   subscribe(fn: () => void): () => void;
-  /** 画面に出す状況（CPU思考中・接続待ちなど） */
+  /** 画面に出す状況（CPUが考え中・接続待ちなど） */
   status(): string | null;
   clock(): ClockView | null;
   rematch(): RematchView | null;
-  /** 確定後の取り消しを許すか（通信対戦では不可） */
-  readonly allowUndo?: boolean;
+  /** 直前の自分の手を取り消せるなら、その処理 */
+  undo?(): (() => void) | null;
   dispose(): void;
 }
 
-/** 端末内の対局の進行（配札と自動放棄を含む）。タイムラインに前後の局面を残す。 */
+/** 端末内の対局。手を受け取ると乱数でダイスと技石を決め、前後の局面を記録に残す */
 export class LocalGame {
   state: GameState;
-  readonly timeline: TimelineEntry[] = [];
-  private dealer: Dealer | null;
+  timeline: TimelineEntry[] = [];
+  private readonly rng: Rng;
 
-  constructor(dealer: Dealer | null, init: { matchId: string; config?: RulesConfig; events?: GameEvent[]; initial?: GameState }) {
-    this.dealer = dealer;
-    let s = init.initial ?? createGame(init.matchId, init.config ?? STANDARD_CONFIG);
-    for (const ev of init.events ?? []) {
-      const after = applyEvent(s, ev);
-      this.timeline.push({ ev, before: s, after });
-      s = after;
-    }
-    this.state = s;
-    this.settle();
+  constructor(rng: Rng, init: { matchId: string; events?: readonly GameEvent[] }) {
+    this.rng = rng;
+    this.timeline = timelineFromEvents(init.matchId, init.events ?? []);
+    this.state = this.timeline.at(-1)?.after ?? createGame(init.matchId);
+    if (this.state.phase === 'ready') this.push(dealStart(rng));
   }
 
   get events(): GameEvent[] {
     return this.timeline.map((t) => t.ev);
   }
 
-  private settle(): void {
-    let prev = this.state;
-    const sink = (ev: GameEvent, after: GameState) => {
-      this.timeline.push({ ev, before: prev, after });
-      prev = after;
-    };
-    if (this.dealer) {
-      this.state = advance(this.state, this.dealer, sink);
-      return;
-    }
-    // 配札のない練習局面: 自動放棄だけ進める
-    for (let guard = 0; guard < 16; guard++) {
-      const ev = this.state.phase === 'play' ? nextAutoEvent(this.state) : null;
-      if (!ev) break;
-      const after = applyEvent(this.state, ev);
-      sink(ev, after);
-      this.state = after;
-    }
+  private push(ev: GameEvent): void {
+    const after = applyEvent(this.state, ev);
+    this.timeline = [...this.timeline, { ev, before: this.state, after }];
+    this.state = after;
   }
 
-  /** 行動を確定する。違法なら例外（状態は変わらない）。 */
-  act(side: Side, a: Action): GameEvent[] {
-    if (side !== currentSide(this.state)) throw new Error('手番ではありません');
-    const before = this.timeline.length;
-    const ev: GameEvent = { e: 'act', side, a };
-    const after = applyEvent(this.state, ev);
-    this.timeline.push({ ev, before: this.state, after });
-    this.state = after;
-    this.settle();
-    return this.timeline.slice(before).map((t) => t.ev);
+  /** 手を確定する。指せない手なら例外（状態は変わらない） */
+  act(a: Action): void {
+    this.push(rollFor(this.state, a, this.rng));
   }
 
   resign(side: Side): void {
-    const ev: GameEvent = { e: 'resign', side };
-    const after = applyEvent(this.state, ev);
-    this.timeline.push({ ev, before: this.state, after });
-    this.state = after;
+    this.push({ e: 'resign', side });
+  }
+
+  /** 記録の n 番目まで戻す */
+  rewind(n: number): void {
+    this.timeline = this.timeline.slice(0, n);
+    this.state = this.timeline[n - 1].after;
   }
 }
 
@@ -141,10 +103,10 @@ export class Emitter {
   }
 }
 
-/** 保存済みのイベント列から再生用のタイムラインを作る */
-export function timelineFromEvents(matchId: string, config: RulesConfig, events: readonly GameEvent[]): TimelineEntry[] {
+/** 保存済みのイベント列から再生用の記録を作る */
+export function timelineFromEvents(matchId: string, events: readonly GameEvent[]): TimelineEntry[] {
   const out: TimelineEntry[] = [];
-  let s = createGame(matchId, config);
+  let s = createGame(matchId);
   for (const ev of events) {
     const after = applyEvent(s, ev);
     out.push({ ev, before: s, after });

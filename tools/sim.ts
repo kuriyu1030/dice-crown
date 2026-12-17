@@ -1,182 +1,79 @@
 /**
- * 自動対戦（画面なし）。記録は JSON Lines で1局1行。中断しても同じコマンドで未実施分から再開する。
- *   node tools/sim.ts --a standard --b standard --games 2000 --seed 1 --out sim-out/std-std.jsonl
- * 使い方の一覧は --help。
+ * CPU同士の自動対戦（ルールとCPUの強さの確認用）。
+ *   node tools/sim.ts --a standard --b advanced --games 400 [--depthA 4 --depthB 4] [--seed 名前] [--swap] [--json]
+ * --swap を付けると先後を入れ替えた対局も同じ数だけ行い、A の得点率を出す。
+ * つよい（advanced）は時間で打ち切るCPUなので、深さを指定しないときは深さ4に固定する。
  */
-import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { CPU_KINDS, CPU_VERSION } from '../src/ai/cpu.ts';
-import { RULES_VERSION, applyEvent, createGame, describeEvent } from '../src/engine/index.ts';
-import { SIM_CONFIGS, isCpuKind, runGame, sameSpec, verifyRecord, type SimRecord, type SimSpec } from './sim-core.ts';
+import { Worker, isMainThread, parentPort } from 'node:worker_threads';
+import { CPU_LEVELS, CPU_LEVEL_NAME, CPU_VERSION, type CpuLevel } from '../src/ai/cpu.ts';
+import { RULES_VERSION } from '../src/engine/index.ts';
+import { playGame, summarize, type GameStat, type Player } from './sim-core.ts';
 
-const HELP = `自動対戦（画面なし・端末内のみ）
-  node tools/sim.ts --a standard --b standard --games 2000 --seed 1 --out sim-out/std-std.jsonl
-
-  --a, --b         CPUの種類: ${CPU_KINDS.join(' | ')}（--swap なしなら a が先手）
-  --swap           偶数番は a が先手、奇数番は先後を入れ替える（同じ配札を両方の向きで指す）
-  --games N        対局数（既定 2000）。中断後は同じコマンドで未実施分から再開する
-  --seed S         乱数の種（既定 1）
-  --config C       ${Object.keys(SIM_CONFIGS).join(' | ')}（standard 以外は比較実験用）
-  --jobs J         J個のプロセスで分担する（記録は OUT.0-of-J.jsonl … に分かれる）
-  --shard k/J      i % J == k の対局だけを行う（--jobs が内部で使う）
-  --max-seconds T  T秒を過ぎたら、その局が終わったところで止める
-  --out FILE       記録の出力先（JSON Lines）
-  --verify FILE    記録を再生し、同じ種から打ち直して一致を確かめる（--game i で1局だけ、--quick で再生のみ）
-  --show FILE --game i   1局の棋譜を表示する`;
-
-const { values } = parseArgs({
-  options: {
-    a: { type: 'string', default: 'standard' },
-    b: { type: 'string', default: 'standard' },
-    swap: { type: 'boolean', default: false },
-    games: { type: 'string', default: '2000' },
-    seed: { type: 'string', default: '1' },
-    config: { type: 'string', default: 'standard' },
-    jobs: { type: 'string' },
-    shard: { type: 'string' },
-    'max-seconds': { type: 'string' },
-    out: { type: 'string' },
-    verify: { type: 'string' },
-    show: { type: 'string' },
-    game: { type: 'string' },
-    quick: { type: 'boolean', default: false },
-    help: { type: 'boolean', default: false },
-  },
-});
-
-function fail(msg: string): never {
-  console.error(msg);
-  process.exit(1);
+interface Job {
+  i: number;
+  seed: string;
+  players: [Player, Player];
 }
 
-function readRecords(file: string): SimRecord[] {
-  if (!existsSync(file)) fail(`記録がありません: ${file}`);
-  const out: SimRecord[] = [];
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      out.push(JSON.parse(line) as SimRecord);
-    } catch {
-      // 書き込み途中で止まった行は数えない
-    }
-  }
-  return out;
-}
-
-if (values.help) {
-  console.log(HELP);
-  process.exit(0);
-}
-
-if (values.verify) {
-  const recs = readRecords(values.verify).filter((r) => values.game === undefined || r.i === Number(values.game));
-  let bad = 0;
-  for (const r of recs) {
-    const err = verifyRecord(r, !values.quick);
-    if (err) {
-      bad++;
-      console.log(`#${r.i} ${r.matchId}: ${err}`);
-    }
-  }
-  console.log(`検証 ${recs.length}局: 一致 ${recs.length - bad}・不一致 ${bad}${values.quick ? '（再生のみ）' : '（再生と打ち直し）'}`);
-  process.exit(bad ? 1 : 0);
-}
-
-if (values.show) {
-  const r = readRecords(values.show).find((x) => x.i === Number(values.game));
-  if (!r) fail('その対局番号の記録がありません（--game i を指定）');
-  console.log(`対局 #${r.i} ${r.matchId}  ルール ${r.rules}  設定 ${r.spec.config}  先手 ${r.cpu[0]} / 後手 ${r.cpu[1]}`);
-  console.log(`配札の種 ${r.dealSeed}  CPUの種 ${r.cpuSeeds.join(', ')}  初期配置 ${r.setup}`);
-  let ply = 0;
-  let s = createGame(r.matchId, SIM_CONFIGS[r.spec.config]);
-  for (const ev of r.events) {
-    const line = describeEvent(s, ev);
-    if (ev.e === 'act' || ev.e === 'forfeit') ply++;
-    console.log(ev.e === 'deal' ? `\n${line}` : `${String(ply).padStart(3)}  ${line}`);
-    s = applyEvent(s, ev);
-  }
-  console.log(`\n結果: ${JSON.stringify(r.result)}`);
-  process.exit(0);
-}
-
-if (!values.out) fail(`--out が必要です\n\n${HELP}`);
-if (!isCpuKind(values.a) || !isCpuKind(values.b)) fail(`CPUの種類は ${CPU_KINDS.join(' | ')}`);
-if (!SIM_CONFIGS[values.config]) fail(`設定は ${Object.keys(SIM_CONFIGS).join(' | ')}`);
-const spec: SimSpec = { a: values.a, b: values.b, seed: Number(values.seed), swap: values.swap, config: values.config };
-const total = Number(values.games);
-if (!Number.isInteger(total) || total <= 0) fail('--games は正の整数');
-const out = values.out;
-
-// 分担して並列に走らせる
-if (values.jobs) {
-  const jobs = Number(values.jobs);
-  const self = fileURLToPath(import.meta.url);
-  const pass = process.argv.slice(2).filter((x, i, arr) => x !== '--jobs' && arr[i - 1] !== '--jobs' && !x.startsWith('--jobs=') && x !== '--out' && arr[i - 1] !== '--out' && !x.startsWith('--out='));
-  const t0 = Date.now();
-  const codes = await Promise.all(
-    Array.from({ length: jobs }, (_, k) => {
-      const child = spawn(process.execPath, [self, ...pass, '--shard', `${k}/${jobs}`, '--out', `${out.replace(/\.jsonl$/, '')}.${k}-of-${jobs}.jsonl`], { stdio: ['ignore', 'inherit', 'inherit'] });
-      return new Promise<number>((resolve) => child.on('exit', (c) => resolve(c ?? 1)));
+if (!isMainThread) {
+  parentPort!.on('message', (j: Job) => parentPort!.postMessage({ i: j.i, stat: playGame(j.seed, j.players) }));
+} else {
+  const { values } = parseArgs({
+    options: {
+      a: { type: 'string', default: 'standard' },
+      b: { type: 'string', default: 'standard' },
+      depthA: { type: 'string' },
+      depthB: { type: 'string' },
+      games: { type: 'string', default: '400' },
+      seed: { type: 'string', default: 'v3' },
+      swap: { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    },
+  });
+  const player = (level: string, depth?: string): Player => {
+    if (!CPU_LEVELS.includes(level as CpuLevel)) throw new Error(`CPUの強さは ${CPU_LEVELS.join(' / ')} から選んでください`);
+    return { level: level as CpuLevel, depth: depth ? Number(depth) : level === 'advanced' ? 4 : undefined };
+  };
+  const A = player(values.a, values.depthA);
+  const B = player(values.b, values.depthB);
+  const n = Number(values.games);
+  const jobs: Job[] = [];
+  for (let i = 0; i < n; i++) jobs.push({ i, seed: `${values.seed}-${i}`, players: [A, B] });
+  if (values.swap) for (let i = 0; i < n; i++) jobs.push({ i: n + i, seed: `${values.seed}-s${i}`, players: [B, A] });
+  const t0 = performance.now();
+  const stats: GameStat[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.max(1, availableParallelism() - 2) }, () => {
+      return new Promise<void>((done, fail) => {
+        const w = new Worker(fileURLToPath(import.meta.url));
+        const give = () => {
+          if (next < jobs.length) w.postMessage(jobs[next++]);
+          else void w.terminate().then(() => done());
+        };
+        w.on('message', (m: { i: number; stat: GameStat }) => {
+          stats[m.i] = m.stat;
+          give();
+        });
+        w.on('error', fail);
+        give();
+      });
     }),
   );
-  console.log(`全プロセス終了（${((Date.now() - t0) / 1000).toFixed(1)}秒）。終了コード ${codes.join(',')}`);
-  process.exit(codes.every((c) => c === 0) ? 0 : 1);
-}
-
-let shardK = 0;
-let shardN = 1;
-if (values.shard) {
-  const m = /^(\d+)\/(\d+)$/.exec(values.shard);
-  if (!m) fail('--shard は k/N の形');
-  shardK = Number(m[1]);
-  shardN = Number(m[2]);
-}
-
-// 条件の記録（別条件の記録に追記しない）
-mkdirSync(dirname(out), { recursive: true });
-const metaFile = `${out}.meta.json`;
-const meta = { spec, rules: RULES_VERSION, cpuVersion: CPU_VERSION, shard: `${shardK}/${shardN}`, command: `node tools/sim.ts ${process.argv.slice(2).join(' ')}` };
-if (existsSync(metaFile)) {
-  const old = JSON.parse(readFileSync(metaFile, 'utf8')) as typeof meta;
-  if (!sameSpec(old.spec, spec) || old.rules !== RULES_VERSION || old.cpuVersion !== CPU_VERSION || old.shard !== meta.shard)
-    fail(`${out} は別の条件（ルール版・CPUの版・分担を含む）の記録です（${metaFile}）。出力先を変えてください。`);
-} else {
-  writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
-}
-
-// 再開: すでにある対局番号は飛ばす
-const done = new Set<number>();
-if (existsSync(out)) {
-  const text = readFileSync(out, 'utf8');
-  for (const r of readRecords(out)) done.add(r.i);
-  if (text.length > 0 && !text.endsWith('\n')) appendFileSync(out, '\n');
-}
-const todo: number[] = [];
-for (let i = 0; i < total; i++) if (i % shardN === shardK && !done.has(i)) todo.push(i);
-const mine = Math.ceil((total - shardK) / shardN);
-const label = shardN > 1 ? `[${shardK}/${shardN}] ` : '';
-console.log(`${label}${spec.a} 対 ${spec.b}${spec.swap ? '（先後交代）' : ''} 設定 ${spec.config} 種 ${spec.seed}: 担当 ${mine}局・済み ${mine - todo.length}局・残り ${todo.length}局`);
-
-const limitMs = values['max-seconds'] ? Number(values['max-seconds']) * 1000 : Number.POSITIVE_INFINITY;
-const t0 = Date.now();
-let lastLog = t0;
-let n = 0;
-const tally = [0, 0, 0];
-for (const i of todo) {
-  if (Date.now() - t0 > limitMs) {
-    console.log(`${label}時間切れで中断: 今回 ${n}局、残り ${todo.length - n}局。同じコマンドで再開できます。`);
-    process.exit(0);
-  }
-  const rec = runGame(spec, i);
-  appendFileSync(out, `${JSON.stringify(rec)}\n`);
-  n++;
-  tally[rec.result.winner === null ? 2 : rec.result.winner]++;
-  if (Date.now() - lastLog > 10000 || n === todo.length) {
-    lastLog = Date.now();
-    console.log(`${label}${mine - todo.length + n}/${mine}  今回の先手勝 ${tally[0]}・後手勝 ${tally[1]}・引分 ${tally[2]}（${((Date.now() - t0) / 1000).toFixed(0)}秒）`);
+  const sum = summarize(stats);
+  const name = (p: Player) => CPU_LEVEL_NAME[p.level] + (p.depth ? `(深さ${p.depth})` : '');
+  const aPoint = values.swap ? (stats.reduce((x, g, i) => x + (g.winner === null ? 0.5 : (g.winner === 0) === i < n ? 1 : 0), 0) / stats.length) * 100 : null;
+  if (values.json) console.log(JSON.stringify({ rules: RULES_VERSION, cpu: CPU_VERSION, a: A, b: B, seed: values.seed, swap: values.swap, aPoint, ...sum }));
+  else {
+    console.log(`ルール ${RULES_VERSION} ／ CPU ${CPU_VERSION} ／ ${name(A)} 対 ${name(B)} ／ ${stats.length}局（${((performance.now() - t0) / 1000).toFixed(0)}秒）`);
+    if (aPoint !== null) console.log(`  ${name(A)} の得点率 ${aPoint.toFixed(1)}%（先後を入れ替えて同数）`);
+    console.log(`  先手の得点率 ${sum.firstPoint}% ／ 引き分け ${sum.draws}局 ／ 決着 ${JSON.stringify(sum.byReason)}`);
+    console.log(`  手数 中央値 ${sum.ply.median}（10%点 ${sum.ply.p10}、90%点 ${sum.ply.p90}）／ 取った兵 ${sum.captures}体`);
+    console.log(`  覚えた技 ${sum.stones}回（最初は${sum.firstLearn}手目）／ 覚えた技で指した手 ${sum.techMoves} ／ 両者が使った ${sum.bothUsedTech}% ／ 終局時に技の組が違う ${sum.differs}%`);
+    console.log(`  兵の数で負けていた側の逆転 ${sum.comeback}%`);
+    console.log(`  技: ${sum.techs.map((t) => `${t.name} 習得${t.learned} 使用${t.used} 覚えた側の勝率${t.winRate}%`).join(' ／ ')}`);
   }
 }
-console.log(`${label}完了: ${out}`);

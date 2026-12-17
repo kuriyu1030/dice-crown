@@ -8,7 +8,7 @@
  * 送るのはこのサーバーへの要求だけ。名前は固定の仮名を使う。
  */
 import { parseArgs } from 'node:util';
-import { applyEvent, createGame, currentSide, legalActions, type GameEvent, type GameState } from '../src/engine/index.ts';
+import { applyEvent, createGame, legalActions, type GameEvent, type GameState } from '../src/engine/index.ts';
 import { PROTOCOL_VERSION, type ClientMsg, type RoomView, type SeatGrant, type ServerMsg } from '../src/shared/protocol.ts';
 
 const { values } = parseArgs({ options: { url: { type: 'string', default: 'http://127.0.0.1:8787' }, clock: { type: 'boolean', default: false } } });
@@ -103,6 +103,9 @@ class Client {
   }
 }
 
+/** 対局が終わらない手（兵を、敵のいないマスへ）を、指せる順に返す */
+const quiet = (s: GameState) => legalActions(s).filter((a) => a.piece % 5 !== 0 && !s.sq.includes(a.to));
+
 const isEvents = (opId?: string) => (m: ServerMsg): m is Extract<ServerMsg, { t: 'events' }> => m.t === 'events' && (opId === undefined || m.opId === opId);
 const isReject = (opId: string) => (m: ServerMsg): m is Extract<ServerMsg, { t: 'reject' }> => m.t === 'reject' && m.opId === opId;
 const isRoom = (pred: (r: RoomView) => boolean) => (m: ServerMsg): m is Extract<ServerMsg, { t: 'room' }> => m.t === 'room' && pred(m.room);
@@ -131,21 +134,21 @@ async function main(): Promise<void> {
   a.send({ t: 'ready', ready: true });
   b.send({ t: 'ready', ready: true });
   const started = await a.wait(isRoom((r) => r.phase === 'playing'));
-  check(!!started, '2人の準備で対局開始（配札はサーバー）');
+  check(!!started, '2人の準備で対局開始（技石とダイスはサーバー）');
   await sleep(200);
-  check(!JSON.stringify(a.room).includes('deck'), '山札（次の出目）は通知に含まれない');
+  check(a.room!.match!.events.length === 1 && a.room!.match!.events[0].e === 'start', '始まりの通知には、まだ起きていないダイスや石の結果が含まれない');
   const initial = a.room!.match!.clock.remain[0];
 
   const turnClient = () => {
     const s = a.state();
-    return a.mySide() === currentSide(s) ? { me: a, other: b } : { me: b, other: a };
+    return a.mySide() === s.turn ? { me: a, other: b } : { me: b, other: a };
   };
   let op = 0;
   async function move(): Promise<boolean> {
     const { me } = turnClient();
     const s = me.state();
     const opId = `chk${++op}`;
-    me.send({ t: 'act', matchId: me.matchId, version: s.version, opId, a: legalActions(s)[0] });
+    me.send({ t: 'act', matchId: me.matchId, version: s.version, opId, a: quiet(s)[0] });
     const ok = !!(await me.wait(isEvents(opId)));
     await sleep(80);
     return ok;
@@ -160,7 +163,8 @@ async function main(): Promise<void> {
   {
     const { me, other } = turnClient();
     const s = me.state();
-    const acts = legalActions(s);
+    const acts = quiet(s);
+    check(s.phase === 'play' && acts.length > 1, '対局は続いていて、指せる手が2つ以上ある');
     other.clear();
     me.send({ t: 'act', matchId: me.matchId, version: s.version, opId: 'dup', a: acts[0] });
     const first = await me.wait(isEvents('dup'));
@@ -169,17 +173,15 @@ async function main(): Promise<void> {
     const again = await me.wait(isEvents('dup'));
     await sleep(200);
     check(!!first && !!again && again.from === first.from && other.msgs.filter(isEvents()).length === 1, '同じ操作の再送は同じ結果を返し、二重に適用しない');
-    if (acts.length > 1) {
-      me.send({ t: 'act', matchId: me.matchId, version: s.version, opId: 'dup', a: acts[1] });
-      const r = await me.wait(isReject('dup'));
-      check(r?.code === 'op-conflict', '同じ操作番号で内容が違えば拒否', r?.code);
-    }
+    me.send({ t: 'act', matchId: me.matchId, version: s.version, opId: 'dup', a: acts[1] });
+    const r = await me.wait(isReject('dup'));
+    check(r?.code === 'op-conflict', '同じ操作番号で内容が違えば拒否', r?.code);
     // 古い版・手番違い
     const { me: me2, other: notMe } = turnClient();
     const s2 = me2.state();
-    me2.send({ t: 'act', matchId: me2.matchId, version: s2.version - 1, opId: 'old-version', a: legalActions(s2)[0] });
+    me2.send({ t: 'act', matchId: me2.matchId, version: s2.version - 1, opId: 'old-version', a: quiet(s2)[0] });
     check((await me2.wait(isReject('old-version')))?.code === 'stale-version', '古い局面の版で送った手は拒否');
-    notMe.send({ t: 'act', matchId: notMe.matchId, version: s2.version, opId: 'wrong-seat', a: legalActions(s2)[0] });
+    notMe.send({ t: 'act', matchId: notMe.matchId, version: s2.version, opId: 'wrong-seat', a: quiet(s2)[0] });
     check((await notMe.wait(isReject('wrong-seat')))?.code === 'not-your-turn', '相手の手番には指せない');
   }
 
@@ -219,9 +221,9 @@ async function main(): Promise<void> {
     const re = await a.wait(isRoom((r) => r.phase === 'playing' && r.match?.matchId !== oldMatch));
     check(!!re && re.room.match!.firstSeat === 1 - oldFirst, '2人の同意で再戦（先後交代・新しい対局番号）');
     await sleep(150);
-    a.send({ t: 'act', matchId: oldMatch, version: 3, opId: 'from-old', a: { die: 'x', flip: false, kind: 'step', piece: '1a', to: 8 } });
+    a.send({ t: 'act', matchId: oldMatch, version: 3, opId: 'from-old', a: { slot: 0, kind: 'move', piece: 1, to: 8 } });
     check((await a.wait(isReject('from-old')))?.code === 'stale-match', '再戦後に前の対局あての手は拒否');
-    check(a.room!.match!.events.every((e) => e.e === 'deal'), '前の対局の手は新しい対局に混ざらない');
+    check(a.room!.match!.events.every((e) => e.e === 'start'), '前の対局の手は新しい対局に混ざらない');
   }
 
   // 退出
@@ -253,7 +255,7 @@ async function main(): Promise<void> {
       check(false, '--clock は CLOCK_MS を短くしたサーバーで実行してください', `初期 ${init}ms`);
     } else {
       const s = c.state();
-      const mover = c.mySide() === currentSide(s) ? c : d;
+      const mover = c.mySide() === s.turn ? c : d;
       const waiter = mover === c ? d : c;
       const t0 = Date.now();
       mover.close();

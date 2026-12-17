@@ -1,13 +1,13 @@
-/** CPUの思考を画面の処理から分けて動かす Web Worker。 */
-import { SeededRng, type Action, type DealEvent, type GameState } from '../engine/index.ts';
+/** CPUの思考を画面の処理から分けて動かす Web Worker */
+import { SeededRng, type Action, type GameState } from '../engine/index.ts';
 import { chooseAction, type CpuLevel } from './cpu.ts';
 
 export interface CpuRequest {
   id: number;
   state: GameState;
   level: CpuLevel;
+  /** 手の揺らぎに使う種（対局の乱数とは無関係） */
   seed: number[];
-  history: DealEvent[];
   timeLimitMs?: number;
 }
 export type CpuResponse = { id: number; version: number; action: Action } | { id: number; version: number; error: string };
@@ -18,10 +18,9 @@ interface WorkerScope {
 }
 const ctx = self as unknown as WorkerScope;
 ctx.onmessage = (e) => {
-  const { id, state, level, seed, history, timeLimitMs } = e.data;
+  const { id, state, level, seed, timeLimitMs } = e.data;
   try {
-    const action = chooseAction(state, { level, rng: new SeededRng(seed), history, timeLimitMs });
-    ctx.postMessage({ id, version: state.version, action });
+    ctx.postMessage({ id, version: state.version, action: chooseAction(state, { level, rng: new SeededRng(seed), timeLimitMs }) });
   } catch (err) {
     ctx.postMessage({ id, version: state.version, error: String(err) });
   }

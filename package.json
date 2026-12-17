@@ -1,7 +1,7 @@
 {
   "name": "dice-crown",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "DICE CROWN（仮称）— 一局の中で、自分の戦法をつくる2人対戦ボードゲーム",
   "license": "UNLICENSED",
   "type": "module",
@@ -19,7 +19,6 @@
     "test:watch": "vitest",
     "e2e": "playwright test",
     "sim": "node tools/sim.ts",
-    "sim:report": "node tools/sim-report.ts",
     "icons": "node tools/make-icons.ts",
     "check": "npm run typecheck && npm run lint && npm test && npm run build"
   },

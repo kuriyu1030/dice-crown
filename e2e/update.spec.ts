@@ -67,10 +67,10 @@ test('新しい版は対局中には切り替えず、タイトルで案内し�
     expect(await swVersion()).toBe(versionA);
 
     // 対局を始めて1手指す
-    await page.getByRole('button', { name: /友達と対戦/ }).click();
+    await page.getByTestId('home-friend').click();
     await page.getByTestId('start-hotseat').click();
-    expect(await playOneMove(page, seeded(11))).toBe(true);
-    await expect(page.locator('.game-head .chip').first()).toHaveText('R1・2/8');
+    await playOneMove(page, seeded(11));
+    await expect(page.locator('.game')).toHaveAttribute('data-ply', '1');
     await page.evaluate(() => {
       (window as unknown as { __mark: number }).__mark = 1;
     });
@@ -85,7 +85,7 @@ test('新しい版は対局中には切り替えず、タイトルで案内し�
     // 対局中は切り替わらない（読み直しもしない）
     await page.waitForTimeout(500);
     expect(await page.evaluate(() => (window as unknown as { __mark?: number }).__mark)).toBe(1);
-    await expect(page.locator('.game-head .chip').first()).toHaveText('R1・2/8');
+    await expect(page.locator('.game')).toHaveAttribute('data-ply', '1');
     expect(await swVersion()).toBe(versionA);
     await expect(page.getByText('新しい版があります。')).toHaveCount(0);
 
@@ -100,8 +100,8 @@ test('新しい版は対局中には切り替えず、タイトルで案内し�
     await expect.poll(() => swVersion(), { timeout: 15000 }).toBe(versionB);
 
     // 中断した対局は新しい版でも続けられる
-    await page.getByRole('button', { name: /続きから/ }).click();
-    await expect(page.locator('.game-head .chip').first()).toHaveText('R1・2/8');
+    await page.getByTestId('home-resume').click();
+    await expect(page.locator('.game')).toHaveAttribute('data-ply', '1');
   } finally {
     server.close();
   }

@@ -1,4 +1,4 @@
-/** 乱数源。エンジンは特定の生成器に依存しない（配札は記録済みイベントから再生できる）。 */
+/** 乱数源。エンジンは特定の生成器に依存しない（結果はイベントに残るので、あとから同じ対局を再生できる）。 */
 export interface Rng {
   /** 0 以上 2^32 未満の一様な整数 */
   u32(): number;
@@ -14,21 +14,7 @@ export function randInt(rng: Rng, n: number): number {
   }
 }
 
-/** Fisher–Yates。新しい配列を返す。 */
-export function shuffle<T>(rng: Rng, items: readonly T[]): T[] {
-  const a = items.slice();
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = randInt(rng, i + 1);
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
-}
-
-export function rollDie(rng: Rng): number {
-  return randInt(rng, 6) + 1;
-}
-
-/** 再現用の擬似乱数（sfc32）。自動対戦・CPUのサンプリング・テストで使う。本番通信の配札には使わない。 */
+/** 再現用の擬似乱数（sfc32）。自動対戦・CPUのサンプリング・テストで使う。通信対戦の進行には使わない。 */
 export class SeededRng implements Rng {
   private a: number;
   private b: number;
@@ -69,7 +55,7 @@ export class SeededRng implements Rng {
   }
 }
 
-/** 暗号学的に安全な乱数（本番通信・端末内の通常対局の配札）。 */
+/** 暗号学的に安全な乱数（通信対戦と端末内の対局の進行）。 */
 export class CryptoRng implements Rng {
   private buf = new Uint32Array(64);
   private pos = 64;

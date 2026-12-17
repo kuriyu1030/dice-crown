@@ -5,7 +5,7 @@
  * - 抜けや逆順を見つけたら全体を取り直す
  * - 時計は受け取った残り時間から表示側で減らす（毎秒の通信はしない）
  */
-import { STANDARD_CONFIG, applyEvent, createGame, currentSide, type Action, type GameEvent, type GameState, type Side } from '../../engine/index.ts';
+import { applyEvent, createGame, type Action, type GameEvent, type GameState, type Side } from '../../engine/index.ts';
 import { PROTOCOL_VERSION, type ClientMsg, type ClockSnapshot, type RoomView, type ServerMsg } from '../../shared/protocol.ts';
 import { Emitter, type ClockView, type GameHost, type RematchView, type TimelineEntry } from '../game/host.ts';
 import { addHistory } from '../storage.ts';
@@ -34,13 +34,12 @@ function newOpId(): string {
 
 export class OnlineHost implements GameHost {
   readonly kind = 'online' as const;
-  readonly allowUndo = false;
   readonly seat: SeatRecord;
   room: RoomView | null = null;
   conn: ConnState = 'connecting';
   closedReason: string | null = null;
   timeline: TimelineEntry[] = [];
-  state: GameState = createGame('waiting', STANDARD_CONFIG);
+  state: GameState = createGame('waiting');
   private notice: string | null = null;
   private matchId = '';
   private events: GameEvent[] = [];
@@ -222,14 +221,14 @@ export class OnlineHost implements GameHost {
     this.matchId = matchId;
     this.events = [];
     this.timeline = [];
-    this.state = createGame(matchId, STANDARD_CONFIG);
+    this.state = createGame(matchId);
     for (const ev of events) this.push(ev);
     if (fresh) this.notice = null;
   }
 
   private push(ev: GameEvent): void {
     const after = applyEvent(this.state, ev);
-    this.timeline.push({ ev, before: this.state, after });
+    this.timeline = [...this.timeline, { ev, before: this.state, after }];
     this.state = after;
     this.events.push(ev);
   }
@@ -250,7 +249,6 @@ export class OnlineHost implements GameHost {
       names: this.names,
       result: this.state.result,
       rules: this.state.rules,
-      config: this.state.config,
       events: this.events.slice(),
       mySide: this.mySide(),
     });
@@ -277,7 +275,7 @@ export class OnlineHost implements GameHost {
   controls(): Side | null {
     const me = this.mySide();
     if (me === null || this.conn !== 'open' || this.pending || this.room?.phase !== 'playing' || this.state.phase !== 'play') return null;
-    return currentSide(this.state) === me ? me : null;
+    return this.state.turn === me ? me : null;
   }
 
   submit(side: Side, a: Action): void {
