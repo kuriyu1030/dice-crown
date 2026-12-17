@@ -97,3 +97,17 @@ test('一度開けば、通信なしで再起動して遊び方・CPU対戦・�
   await context.setOffline(false);
   expect(errors).toEqual([]);
 });
+
+test('本体を読み込めなかったときは案内を出し、押すと取り直して始められる', async ({ page }) => {
+  // 公開の切り替わり中に、JS の代わりに HTML が「1年保存」で返ってきた状態を再現する
+  let broken = true;
+  await page.route(/\/assets\/index-[^/]+\.js$/, (r) =>
+    broken ? r.fulfill({ status: 200, contentType: 'text/html', headers: { 'Cache-Control': 'public, max-age=31536000, immutable' }, body: '<!doctype html><title>x</title>' }) : r.continue(),
+  );
+  await page.goto('/');
+  await expect(page.getByRole('alert')).toContainText('読み込めませんでした');
+  broken = false;
+  await page.getByRole('button', { name: 'もう一度読み込む' }).click();
+  await expect(page.getByTestId('home-cpu')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

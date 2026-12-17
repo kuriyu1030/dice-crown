@@ -17,6 +17,33 @@
     <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <script>
+      // アプリ本体を読み込めなかったとき（新しい版の公開直後や通信の途切れ）に、真っ白のままにしない。
+      // 押すと、端末に残った誤った応答も含めて取り直してから開き直す。
+      (function () {
+        var failed = [];
+        function show() {
+          var app = document.getElementById('app');
+          if (!app || app.firstChild) return;
+          app.innerHTML =
+            '<div role="alert" style="padding:30vh 24px 0;text-align:center;color:#f3ead7;font-family:sans-serif;line-height:1.8">' +
+            '<p>ゲームを読み込めませんでした。<br>少し待ってから、もう一度お試しください。</p>' +
+            '<button type="button" id="boot-retry" style="min-height:48px;margin-top:16px;padding:0 24px;font:inherit;color:#161d36;background:#e2b857;border:0;border-radius:8px">もう一度読み込む</button></div>';
+          document.getElementById('boot-retry').onclick = function () {
+            this.disabled = true;
+            var again = function () { location.reload(); };
+            Promise.all(failed.map(function (u) { return fetch(u, { cache: 'reload' }); })).then(again, again);
+          };
+        }
+        addEventListener('error', function (e) {
+          var el = e.target;
+          if (!el || (el.tagName !== 'SCRIPT' && !(el.tagName === 'LINK' && el.rel === 'stylesheet'))) return;
+          failed.push(el.src || el.href);
+          if (document.readyState === 'loading') addEventListener('DOMContentLoaded', show);
+          else show();
+        }, true);
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>
