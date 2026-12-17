@@ -1,5 +1,5 @@
 import { expect, test, type Browser, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
-import { playOneMove, seeded } from './helpers.ts';
+import { expectFits, playOneMove, seeded } from './helpers.ts';
 
 /** このプロジェクトの端末設定で、別々の端末に相当するブラウザを作る */
 async function device(browser: Browser, info: TestInfo): Promise<BrowserContext> {
@@ -14,7 +14,8 @@ async function device(browser: Browser, info: TestInfo): Promise<BrowserContext>
   });
 }
 
-const chip = (p: Page) => p.locator('.game-head .chip').first().textContent();
+const ply = (p: Page) => p.locator('.game').getAttribute('data-ply');
+const sideOf = (p: Page) => p.getByTestId('me').getAttribute('data-side');
 
 async function myTurnPage(a: Page, b: Page): Promise<Page> {
   for (let i = 0; i < 100; i++) {
@@ -28,10 +29,10 @@ async function myTurnPage(a: Page, b: Page): Promise<Page> {
 async function playMoves(a: Page, b: Page, n: number, rnd: () => number): Promise<void> {
   for (let i = 0; i < n; i++) {
     const p = await myTurnPage(a, b);
-    const before = await chip(p);
-    expect(await playOneMove(p, rnd), '指せる手が見つからない').toBe(true);
-    await expect.poll(() => chip(a), { timeout: 8000 }).not.toBe(before);
-    await expect.poll(async () => (await chip(b)) === (await chip(a)), { timeout: 8000 }).toBe(true);
+    const before = await ply(p);
+    await playOneMove(p, rnd);
+    await expect.poll(() => ply(a), { timeout: 8000 }).not.toBe(before);
+    await expect.poll(async () => (await ply(b)) === (await ply(a)), { timeout: 8000 }).toBe(true);
   }
 }
 
@@ -45,8 +46,8 @@ test('招待リンクで2人が対局し、端末の再起動・再戦・退出�
 
   // A がルームを作る
   await a.goto('/');
-  await a.getByRole('button', { name: /友達と対戦/ }).click();
-  await a.getByRole('button', { name: '部屋を作る・参加する' }).click();
+  await a.getByTestId('home-friend').click();
+  await a.getByTestId('open-online').click();
   await a.getByTestId('online-name').fill('アオイ');
   await a.getByTestId('room-create').click();
   const code = (await a.getByTestId('room-code').textContent())!.trim();
@@ -68,8 +69,8 @@ test('招待リンクで2人が対局し、端末の再起動・再戦・退出�
   const ctxC = await device(browser, info);
   const c = await ctxC.newPage();
   await c.goto('/');
-  await c.getByRole('button', { name: /友達と対戦/ }).click();
-  await c.getByRole('button', { name: '部屋を作る・参加する' }).click();
+  await c.getByTestId('home-friend').click();
+  await c.getByTestId('open-online').click();
   await c.getByTestId('room-code-input').fill(code.toLowerCase());
   await c.getByTestId('room-join').click();
   await expect(c.getByRole('alert')).toContainText('もう2人そろっています');
@@ -87,26 +88,41 @@ test('招待リンクで2人が対局し、端末の再起動・再戦・退出�
   await a.getByTestId('ready').click();
   await expect(b.getByTestId('seat-opp')).toContainText('準備OK');
   await b.getByTestId('ready').click();
-  await expect(a.locator('.game-head .title')).toHaveText('オンライン対戦・第1局');
-  await expect(b.locator('.game-head .title')).toHaveText('オンライン対戦・第1局');
+  await expect(a.locator('.game')).toHaveAttribute('data-ply', '0');
+  await expect(b.locator('.game')).toHaveAttribute('data-ply', '0');
   await expect(a.locator('.clock').first()).toBeVisible();
+  // 時計が並んでも、どの幅でも相手の名前と札が切れない
+  const size = a.viewportSize()!;
+  for (const [width, height] of [
+    [320, 568],
+    [360, 640],
+    [390, 844],
+    [568, 320],
+    [844, 390],
+    [1280, 720],
+  ]) {
+    await a.setViewportSize({ width, height });
+    await expectFits(a, `オンライン ${width}×${height}`);
+    const who = await a.getByTestId('foe').locator('.who').evaluate((e) => [e.scrollWidth, e.clientWidth]);
+    expect(who[0], `相手の名前 ${width}×${height}`).toBeLessThanOrEqual(who[1] + 1);
+  }
+  await a.setViewportSize(size);
   // 先後は2人で逆
-  const sideA = (await a.locator('.hand-label').textContent())!.includes('先手') ? '先手' : '後手';
-  const sideB = (await b.locator('.hand-label').textContent())!.includes('先手') ? '先手' : '後手';
+  const sideA = await sideOf(a);
+  const sideB = await sideOf(b);
   expect(sideA).not.toBe(sideB);
 
   const rnd = seeded(20261215);
   await playMoves(a, b, 4, rnd);
 
   // B の端末を再起動したことにする（同じ端末の保存は残る）
-  const at = await chip(a);
+  const at = await ply(a);
   await b.close();
   b = await ctxB.newPage();
   b.on('pageerror', (e) => errors.push(String(e)));
   await b.goto('/');
   await b.getByTestId('home-room').click();
-  await expect(b.locator('.game-head .title')).toHaveText('オンライン対戦・第1局');
-  await expect.poll(() => chip(b)).toBe(at);
+  await expect.poll(() => ply(b)).toBe(at);
   await playMoves(a, b, 2, rnd);
 
   // 通信の応答はキャッシュに残さない
@@ -120,7 +136,7 @@ test('招待リンクで2人が対局し、端末の再起動・再戦・退出�
   // A が投了 → 両方に結果
   await a.getByRole('button', { name: 'メニュー' }).click();
   await a.getByRole('button', { name: '投了する' }).click();
-  await a.getByRole('alertdialog').getByRole('button', { name: '投了する' }).click();
+  await a.getByTestId('sure').click();
   await expect(a.getByRole('dialog', { name: '対局結果' })).toBeVisible();
   await expect(b.getByRole('dialog', { name: '対局結果' })).toBeVisible();
   await expect(b.getByRole('dialog', { name: '対局結果' })).toContainText('投了');
@@ -130,18 +146,19 @@ test('招待リンクで2人が対局し、端末の再起動・再戦・退出�
   await expect(a.getByTestId('rematch')).toHaveText('再戦を申し込みました');
   await expect(b.getByTestId('rematch')).toHaveText(/再戦に応じる/);
   await b.getByTestId('rematch').click();
-  await expect(a.locator('.game-head .title')).toHaveText('オンライン対戦・第2局');
-  await expect(b.locator('.game-head .title')).toHaveText('オンライン対戦・第2局');
-  const sideA2 = (await a.locator('.hand-label').textContent())!.includes('先手') ? '先手' : '後手';
+  await expect(a.locator('.game')).toHaveAttribute('data-ply', '0');
+  await expect(b.locator('.game')).toHaveAttribute('data-ply', '0');
+  const sideA2 = await sideOf(a);
   expect(sideA2).not.toBe(sideA);
-  await expect(a.locator('.tcard.empty')).toHaveCount(2);
+  // 覚えた技は持ち越さない
+  await expect(a.getByTestId('foe').locator('.mini b')).toHaveText(['歩', '直', '斜']);
   await playMoves(a, b, 1, rnd);
 
   // B がルームを出る（対局中なので投了になり、ルームは閉じる）
   await b.getByRole('button', { name: 'メニュー' }).click();
   await b.getByRole('button', { name: 'ルームを出る' }).click();
-  await b.getByRole('alertdialog').getByRole('button', { name: '出る' }).click();
-  await expect(b.getByRole('button', { name: /CPU対戦/ })).toBeVisible();
+  await b.getByTestId('sure').click();
+  await expect(b.getByTestId('home-cpu')).toBeVisible();
   await expect(b.getByTestId('home-room')).toHaveCount(0);
   const result = a.getByRole('dialog', { name: '対局結果' });
   await expect(result).toBeVisible();

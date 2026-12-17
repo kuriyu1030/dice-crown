@@ -1,409 +1,197 @@
-/** 自作の図案（駒・王冠・ダイス・技の小図）。外部素材は使わない。 */
+/** 自作の図案（駒・王冠・技石・技の動きの図）。外部素材は使わない。 */
 import type { JSX } from 'preact';
-import type { Kind, Side, TechId } from '../../engine/index.ts';
+import { SLASH, TECHS, isKing, sideOf, type PieceId, type Side, type TechId } from '../../engine/index.ts';
 
-const AI = '#255c8c';
-const AI_DEEP = '#173f63';
-const SHU = '#c2473a';
-const SHU_DEEP = '#8c2f25';
+const BLUE = '#255c8c';
+const BLUE_DEEP = '#143a5c';
+const RED = '#c2473a';
+const RED_DEEP = '#84281f';
+const IVORY = '#fbf6ea';
 const GOLD = '#f0c35a';
 const GOLD_DEEP = '#a8741a';
 
-export function CrownPath({ fill = GOLD, stroke = GOLD_DEEP }: { fill?: string; stroke?: string }) {
+/** 100×100 の中に王冠 */
+function Crown({ fill = GOLD, stroke = GOLD_DEEP }: { fill?: string; stroke?: string }) {
   return (
-    <g>
-      <path d="M26 66 L22 34 L38 47 L50 25 L62 47 L78 34 L74 66 Z" fill={fill} stroke={stroke} stroke-width="2.5" stroke-linejoin="round" />
-      <rect x="26" y="69" width="48" height="8" rx="2.5" fill={fill} stroke={stroke} stroke-width="2.5" />
-      <circle cx="22" cy="32" r="4.5" fill={fill} stroke={stroke} stroke-width="2" />
-      <circle cx="50" cy="23" r="4.5" fill={fill} stroke={stroke} stroke-width="2" />
-      <circle cx="78" cy="32" r="4.5" fill={fill} stroke={stroke} stroke-width="2" />
+    <g fill={fill} stroke={stroke} stroke-width="2.6" stroke-linejoin="round">
+      <path d="M26 66 L21 34 L38 47 L50 24 L62 47 L79 34 L74 66 Z" />
+      <rect x="26" y="69" width="48" height="8.5" rx="2.5" />
+      <circle cx="21" cy="32" r="4.6" />
+      <circle cx="50" cy="22" r="4.6" />
+      <circle cx="79" cy="32" r="4.6" />
     </g>
   );
 }
 
-export function CrownIcon(props: JSX.SVGAttributes<SVGSVGElement> & { muted?: boolean }) {
-  const { muted, ...rest } = props;
+export function CrownIcon(props: JSX.SVGAttributes<SVGSVGElement>) {
   return (
-    <svg viewBox="16 16 68 68" aria-hidden="true" {...rest}>
-      <CrownPath fill={muted ? 'none' : GOLD} stroke={muted ? '#8e8a80' : GOLD_DEEP} />
+    <svg viewBox="12 12 76 72" aria-hidden="true" {...props}>
+      <Crown />
     </svg>
   );
 }
 
-/** 盾（衛士） */
-function Shield({ c, bg }: { c: string; bg: string }) {
-  return (
-    <g>
-      <path d="M50 22 L72 30 V48 C72 63 62 73 50 79 C38 73 28 63 28 48 V30 Z" fill={c} />
-      <path d="M50 30 V71 M36 46 H64" stroke={bg} stroke-width="5" stroke-linecap="round" />
-    </g>
-  );
-}
-/** 弓（弓兵） */
-function Bow({ c }: { c: string }) {
-  return (
-    <g fill="none" stroke={c} stroke-linecap="round" stroke-linejoin="round">
-      <path d="M40 22 C66 32 66 68 40 78" stroke-width="7" />
-      <path d="M40 22 V78" stroke-width="2.6" />
-      <path d="M26 50 H72" stroke-width="5" />
-      <path d="M62 41 L73 50 L62 59" stroke-width="5" />
-      <path d="M26 50 L21 44 M26 50 L21 56" stroke-width="3.5" />
-    </g>
-  );
-}
-/** 対角の紋章（術師） */
-function Crest({ c, bg }: { c: string; bg: string }) {
-  return (
-    <g stroke-linecap="round">
-      <path d="M29 29 L71 71 M71 29 L29 71" stroke={c} stroke-width="8" />
-      <path d="M50 33 L67 50 L50 67 L33 50 Z" fill={c} stroke={bg} stroke-width="3.5" />
-      <circle cx="50" cy="50" r="5" fill={bg} />
-    </g>
-  );
-}
-
-export function PieceArt({ side, kind, kanji, hp }: { side: Side; kind: Kind; kanji: boolean; hp: number }) {
-  const fill = side === 0 ? AI : SHU;
-  const deep = side === 0 ? AI_DEEP : SHU_DEEP;
-  const fg = '#fbf6ea';
-  const char = { K: '王', G: '衛', A: '弓', M: '術' }[kind];
+/** 駒。先手は青い丸、後手は朱の角。王は冠、兵は人形（ひとがた） */
+export function PieceArt({ side, king }: { side: Side; king: boolean }) {
+  const [c, deep] = side === 0 ? [BLUE, BLUE_DEEP] : [RED, RED_DEEP];
   return (
     <svg viewBox="0 0 100 100" aria-hidden="true">
       {side === 0 ? (
-        <g>
-          <circle cx="50" cy="51.5" r="46" fill={deep} />
-          <circle cx="50" cy="49" r="45" fill={fill} />
-          <circle cx="50" cy="49" r="38.5" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="2.2" />
+        <>
+          <circle cx="50" cy="54" r="44" fill={deep} />
+          <circle cx="50" cy="47" r="44" fill={c} />
+          <circle cx="50" cy="47" r="37" fill="none" stroke={king ? GOLD : 'rgba(255,255,255,.45)'} stroke-width={king ? 3.4 : 2} />
+        </>
+      ) : (
+        <>
+          <rect x="7" y="12" width="86" height="86" rx="16" fill={deep} />
+          <rect x="7" y="5" width="86" height="86" rx="16" fill={c} />
+          <rect x="14.5" y="12.5" width="71" height="71" rx="10" fill="none" stroke={king ? GOLD : 'rgba(255,255,255,.45)'} stroke-width={king ? 3.4 : 2} />
+        </>
+      )}
+      {king ? (
+        <g transform="translate(11 9) scale(.78)">
+          <Crown />
         </g>
       ) : (
-        <g>
-          <rect x="5" y="6.5" width="90" height="90" rx="17" fill={deep} />
-          <rect x="5" y="4" width="90" height="90" rx="17" fill={fill} />
-          <rect x="12.5" y="11.5" width="75" height="75" rx="11" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="2.2" />
-        </g>
-      )}
-      <g transform={side === 0 ? 'translate(0,-1)' : 'translate(0,-1)'}>
-        {kanji ? (
-          <text
-            x="50"
-            y="51"
-            text-anchor="middle"
-            dominant-baseline="central"
-            font-size="46"
-            font-weight="800"
-            fill={kind === 'K' ? GOLD : fg}
-            class="kanji"
-          >
-            {char}
-          </text>
-        ) : kind === 'K' ? (
-          <g transform="translate(9,8) scale(0.82)">
-            <CrownPath />
-          </g>
-        ) : kind === 'G' ? (
-          <Shield c={fg} bg={fill} />
-        ) : kind === 'A' ? (
-          <Bow c={fg} />
-        ) : (
-          <Crest c={fg} bg={fill} />
-        )}
-      </g>
-      {kind === 'K' && (
-        <g>
-          {[0, 1].map((i) => (
-            <circle
-              key={i}
-              cx={42 + i * 16}
-              cy={side === 0 ? 84 : 84}
-              r="5"
-              fill={i < hp ? GOLD : 'rgba(0,0,0,0.35)'}
-              stroke={i < hp ? GOLD_DEEP : 'rgba(255,255,255,0.6)'}
-              stroke-width="1.6"
-            />
-          ))}
+        <g transform="translate(0 -2)" fill={IVORY}>
+          <circle cx="50" cy="33" r="11.5" />
+          <path d="M40 47 H60 L67 66 H33 Z" />
+          <rect x="29" y="68" width="42" height="7.5" rx="3" />
         </g>
       )}
     </svg>
   );
 }
+export function Piece({ id }: { id: PieceId }) {
+  return <PieceArt side={sideOf(id)} king={isKing(id)} />;
+}
 
-/** D4（聖域）の目印 */
-export function D4Mark() {
+/** 技石（藍の八角に金の縁） */
+export function StoneArt({ tech }: { tech: TechId }) {
   return (
-    <svg viewBox="0 0 100 100" aria-hidden="true" class="d4mark">
-      <path d="M50 6 L94 50 L50 94 L6 50 Z" fill="none" stroke="currentColor" stroke-width="3" />
-      <g transform="translate(20,21) scale(0.6)" opacity="0.85">
-        <CrownPath fill="#b8862b" stroke="#8a5f12" />
-      </g>
+    <svg viewBox="0 0 100 100" aria-hidden="true" class="stone-art">
+      <path d="M33 13 H67 L91 37 V69 L67 93 H33 L9 69 V37 Z" fill="#0e1630" opacity=".55" />
+      <path d="M33 7 H67 L91 31 V63 L67 87 H33 L9 63 V31 Z" fill="#24325c" stroke={GOLD} stroke-width="4.5" stroke-linejoin="round" />
+      <text x="50" y="49" text-anchor="middle" dominant-baseline="central" font-size="47" font-weight="700" fill={GOLD} class="mark-char">
+        {TECHS[tech].mark}
+      </text>
     </svg>
   );
 }
 
-const PIPS: Record<number, [number, number][]> = {
-  1: [[50, 50]],
-  2: [
-    [28, 28],
-    [72, 72],
-  ],
-  3: [
-    [26, 26],
-    [50, 50],
-    [74, 74],
-  ],
-  4: [
-    [28, 28],
-    [72, 28],
-    [28, 72],
-    [72, 72],
-  ],
-  5: [
-    [27, 27],
-    [73, 27],
-    [50, 50],
-    [27, 73],
-    [73, 73],
-  ],
-  6: [
-    [28, 24],
-    [72, 24],
-    [28, 50],
-    [72, 50],
-    [28, 76],
-    [72, 76],
-  ],
-};
-
-export function DieFace({ face, color = '#22283b' }: { face: number; color?: string }) {
+/** 中央の玉座 */
+export function ThroneArt() {
   return (
     <svg viewBox="0 0 100 100" aria-hidden="true">
-      {(PIPS[face] ?? []).map(([x, y], i) => (
-        <circle key={i} cx={x} cy={y} r={face === 1 ? 13 : 10.5} fill={face === 1 ? '#c2473a' : color} />
-      ))}
+      <rect x="6" y="6" width="88" height="88" rx="8" fill="none" stroke="#9a6a12" stroke-width="3" />
+      <path d="M6 26 L26 6 M74 6 L94 26 M94 74 L74 94 M26 94 L6 74" stroke="#9a6a12" stroke-width="3" />
+      <g transform="translate(17 17) scale(.66)" opacity=".9">
+        <Crown fill="#d09a35" stroke="#8a5f12" />
+      </g>
     </svg>
   );
 }
 
-// ───────────────────────── 技の小図（5×5マス、中心が使う駒） ─────────────────────────
+// ───────── 技の動きの図 ─────────
 
-const C = 10; // 1マス
-const ctr = (x: number, y: number) => [x * C + C / 2, y * C + C / 2] as const;
+type XY = readonly [number, number];
+const RING: XY[] = [
+  [-1, -1],
+  [0, -1],
+  [1, -1],
+  [-1, 0],
+  [1, 0],
+  [-1, 1],
+  [0, 1],
+  [1, 1],
+];
+const line = (dirs: readonly XY[], n: number): XY[] => dirs.flatMap(([x, y]) => Array.from({ length: n }, (_, i) => [x * (i + 1), y * (i + 1)] as XY));
+const ORTHO: XY[] = [
+  [0, -1],
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+];
+const DIAGONAL: XY[] = [
+  [-1, -1],
+  [1, -1],
+  [1, 1],
+  [-1, 1],
+];
 
-function Grid() {
-  const lines = [];
-  for (let i = 1; i < 5; i++) {
-    lines.push(<line key={`h${i}`} x1="0" y1={i * C} x2="50" y2={i * C} />);
-    lines.push(<line key={`v${i}`} x1={i * C} y1="0" x2={i * C} y2="50" />);
-  }
+interface Shape {
+  /** 図の一辺のマス数 */
+  n: 5 | 7;
+  /** 駒の位置（図の中心から） */
+  from: XY;
+  /** 動けるマス */
+  to: XY[];
+  /** 動かずに取れるマス */
+  shoot?: XY[];
+  /** 味方 */
+  ally?: XY;
+}
+const SHAPES: Readonly<Record<TechId, Shape>> = {
+  1: { n: 5, from: [0, 0], to: RING },
+  2: { n: 5, from: [0, 0], to: line(ORTHO, 2) },
+  3: { n: 5, from: [0, 0], to: line(DIAGONAL, 2) },
+  4: {
+    n: 5,
+    from: [0, 0],
+    to: [
+      [-1, -2],
+      [1, -2],
+      [2, -1],
+      [2, 1],
+      [1, 2],
+      [-1, 2],
+      [-2, 1],
+      [-2, -1],
+    ],
+  },
+  5: { n: 7, from: [0, 0], to: line(ORTHO, 3) },
+  6: { n: 7, from: [0, 0], to: line(DIAGONAL, 3) },
+  7: { n: 5, from: [0, 0], to: RING, shoot: RING.map(([x, y]) => [x * 2, y * 2] as XY) },
+  8: { n: 7, from: [-2, 2], to: RING.map(([x, y]) => [x + 1, y - 1] as XY), ally: [1, -1] },
+};
+
+/** 技の動きを小さな盤で示す。中心の丸が動かす駒、塗ったマスが行き先、丸印が射るマス */
+export function MoveDiagram({ tech }: { tech: TechId }) {
+  const { n, from, to, shoot, ally } = SHAPES[tech];
+  const u = 70 / n;
+  const mid = (n - 1) / 2;
+  const at = ([x, y]: XY) => [(x + mid) * u, (y + mid) * u] as const;
+  const cells = [];
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) cells.push(<rect key={`${x}.${y}`} x={x * u + 0.6} y={y * u + 0.6} width={u - 1.2} height={u - 1.2} rx={u * 0.14} class="dg-cell" />);
+  const disc = (p: XY, cls: string) => {
+    const [x, y] = at(p);
+    return <circle cx={x + u / 2} cy={y + u / 2} r={u * 0.36} class={cls} />;
+  };
   return (
-    <g stroke="currentColor" stroke-opacity="0.13" stroke-width="0.6">
-      <rect x="0.3" y="0.3" width="49.4" height="49.4" fill="none" stroke-opacity="0.25" />
-      {lines}
-    </g>
-  );
-}
-function Ally({ x, y }: { x: number; y: number }) {
-  const [cx, cy] = ctr(x, y);
-  return <circle cx={cx} cy={cy} r="3.8" fill="currentColor" />;
-}
-function Enemy({ x, y }: { x: number; y: number }) {
-  const [cx, cy] = ctr(x, y);
-  return <rect x={cx - 3.6} y={cy - 3.6} width="7.2" height="7.2" rx="1.6" fill="#c2473a" />;
-}
-function Dest({ x, y }: { x: number; y: number }) {
-  const [cx, cy] = ctr(x, y);
-  return <rect x={cx - 3.2} y={cy - 3.2} width="6.4" height="6.4" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.6" />;
-}
-function Arrow({ from, to, dashed }: { from: [number, number]; to: [number, number]; dashed?: boolean }) {
-  const [x1, y1] = ctr(...from);
-  const [x2, y2] = ctr(...to);
-  const ang = Math.atan2(y2 - y1, x2 - x1);
-  const ex = x2 - Math.cos(ang) * 4.5;
-  const ey = y2 - Math.sin(ang) * 4.5;
-  const hx = (a: number) => ex - Math.cos(ang + a) * 3.4;
-  const hy = (a: number) => ey - Math.sin(ang + a) * 3.4;
-  return (
-    <g stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
-      <line x1={x1 + Math.cos(ang) * 4.5} y1={y1 + Math.sin(ang) * 4.5} x2={ex} y2={ey} stroke-dasharray={dashed ? '1.8 1.8' : undefined} />
-      <path d={`M${hx(0.5)} ${hy(0.5)} L${ex} ${ey} L${hx(-0.5)} ${hy(-0.5)}`} />
-    </g>
-  );
-}
-
-export function TechIcon({ tech, class: cls }: { tech: TechId; class?: string }) {
-  let body: JSX.Element;
-  switch (tech) {
-    case 1:
-      body = (
-        <>
-          <Ally x={2} y={2} />
-          {[
-            [1, 0],
-            [3, 0],
-            [0, 1],
-            [4, 1],
-            [0, 3],
-            [4, 3],
-            [1, 4],
-            [3, 4],
-          ].map(([x, y]) => (
-            <Dest key={`${x}${y}`} x={x} y={y} />
-          ))}
-        </>
-      );
-      break;
-    case 2:
-      body = (
-        <>
-          <Ally x={0} y={4} />
-          <Arrow from={[0, 4]} to={[3, 1]} />
-          <Dest x={3} y={1} />
-          <Ally x={1} y={1} />
-          <Arrow from={[1, 1]} to={[4, 1]} />
-          <Dest x={4} y={1} />
-        </>
-      );
-      break;
-    case 3: {
-      const [mx, my] = ctr(2, 2);
-      body = (
-        <>
-          <path d={`M${mx} ${my - 5} L${mx + 5} ${my} L${mx} ${my + 5} L${mx - 5} ${my} Z`} fill="none" stroke="#b8862b" stroke-width="1.6" />
-          <Ally x={0} y={4} />
-          <Arrow from={[0, 4]} to={[4, 0]} dashed />
-          <Dest x={4} y={0} />
-        </>
-      );
-      break;
-    }
-    case 4:
-      body = (
-        <>
-          <Ally x={2} y={2} />
-          {[
-            [0, 0],
-            [2, 0],
-            [4, 0],
-            [0, 2],
-            [4, 2],
-            [0, 4],
-            [2, 4],
-            [4, 4],
-          ].map(([x, y]) => (
-            <Dest key={`${x}${y}`} x={x} y={y} />
-          ))}
-          <Arrow from={[2, 2]} to={[4, 0]} />
-        </>
-      );
-      break;
-    case 5:
-      body = (
-        <>
-          <Ally x={1} y={2} />
-          <Arrow from={[1, 2]} to={[4, 2]} />
-          <Arrow from={[1, 2]} to={[1, 0]} />
-          <Dest x={4} y={2} />
-          <Dest x={0} y={2} />
-          <Dest x={1} y={0} />
-          <Dest x={1} y={4} />
-        </>
-      );
-      break;
-    case 6: {
-      const [kx, ky] = ctr(2, 3);
-      body = (
-        <>
-          <g transform={`translate(${kx - 5.4},${ky - 5.6}) scale(0.11)`}>
-            <CrownPath />
+    <svg viewBox="0 0 70 70" aria-hidden="true" class="diagram">
+      {cells}
+      {to.map((p) => {
+        const [x, y] = at(p);
+        return <rect key={`t${p}`} x={x + 0.6} y={y + 0.6} width={u - 1.2} height={u - 1.2} rx={u * 0.14} class="dg-to" />;
+      })}
+      {shoot?.map((p) => {
+        const [x, y] = at(p);
+        return (
+          <g key={`s${p}`} class="dg-shoot">
+            <circle cx={x + u / 2} cy={y + u / 2} r={u * 0.32} />
+            <circle cx={x + u / 2} cy={y + u / 2} r={u * 0.08} />
           </g>
-          {[
-            [1, 2],
-            [2, 2],
-            [3, 2],
-            [1, 3],
-            [3, 3],
-            [1, 4],
-            [2, 4],
-            [3, 4],
-          ].map(([x, y]) => (
-            <Dest key={`${x}${y}`} x={x} y={y} />
-          ))}
-          <Ally x={4} y={0} />
-          <Arrow from={[4, 0]} to={[3, 2]} />
-        </>
-      );
-      break;
-    }
-    case 7:
-      body = (
-        <>
-          <Ally x={0} y={3} />
-          <Ally x={4} y={1} />
-          <Arrow from={[0, 3]} to={[4, 1]} />
-          <Arrow from={[4, 1]} to={[0, 3]} />
-        </>
-      );
-      break;
-    case 8:
-      body = (
-        <>
-          <Ally x={1} y={2} />
-          <Enemy x={2} y={2} />
-          <Arrow from={[2, 2]} to={[3, 2]} />
-          <Arrow from={[2, 2]} to={[2, 1]} />
-          <Arrow from={[2, 2]} to={[2, 3]} />
-        </>
-      );
-      break;
-    case 9:
-      body = (
-        <>
-          <Ally x={0} y={2} />
-          <Enemy x={3} y={2} />
-          <Arrow from={[3, 2]} to={[1, 2]} />
-          <Dest x={1} y={2} />
-        </>
-      );
-      break;
-    case 10:
-      body = (
-        <>
-          <Ally x={1} y={3} />
-          <Enemy x={2} y={2} />
-          <Arrow from={[1, 3]} to={[2, 2]} />
-          <Arrow from={[2, 2]} to={[1, 3]} />
-        </>
-      );
-      break;
-    case 11:
-      body = (
-        <>
-          <Ally x={2} y={2} />
-          <Dest x={2} y={1} />
-          <Dest x={1} y={2} />
-          <Dest x={3} y={2} />
-          <Dest x={2} y={3} />
-          <Ally x={4} y={4} />
-          <Arrow from={[4, 4]} to={[3, 2]} />
-        </>
-      );
-      break;
-    case 12:
-      body = (
-        <>
-          <Ally x={1} y={3} />
-          <Ally x={2} y={3} />
-          <Arrow from={[1, 3]} to={[2, 2]} />
-          <Arrow from={[2, 3]} to={[3, 2]} />
-          <Dest x={2} y={2} />
-          <Dest x={3} y={2} />
-        </>
-      );
-      break;
-  }
-  return (
-    <svg viewBox="-1 -1 52 52" class={cls} aria-hidden="true">
-      <Grid />
-      {body}
+        );
+      })}
+      {tech === SLASH &&
+        DIAGONAL.map(([x, y]) => {
+          const px = 35 + x * 33;
+          const py = 35 + y * 33;
+          return <path key={`a${x}${y}`} d={`M${px - x * 6} ${py} H${px} V${py - y * 6}`} class="dg-more" />;
+        })}
+      {ally && disc(ally, 'dg-ally')}
+      {disc(from, 'dg-me')}
     </svg>
   );
 }

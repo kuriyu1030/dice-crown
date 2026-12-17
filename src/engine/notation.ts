@@ -1,110 +1,56 @@
-import { DIRS8, offset, sqName } from './coords.ts';
-import { joinMarkers } from './moves.ts';
-import { pieceById } from './state.ts';
-import { KIND_SHORT, SIDE_NAME, techName } from './techs.ts';
-import type { Action, GameEvent, GameState, Piece, Side } from './types.ts';
+/** 手を短い日本語にする（対局の記録・読み上げ用） */
+import { sqName } from './board.ts';
+import { learnSlot, pieceAt, stoneFor } from './game.ts';
+import { isKing } from './moves.ts';
+import { TECHS } from './techs.ts';
+import type { GameEvent, GameState, PieceId, Result, Side } from './types.ts';
 
-export function pieceLabel(p: Piece, at: number = p.sq): string {
-  return `${KIND_SHORT[p.kind]}${at >= 0 ? sqName(at) : ''}`;
-}
+export const SIDE_NAME: readonly [string, string] = ['先手', '後手'];
+export const pieceName = (p: PieceId): string => (isKing(p) ? '王' : '兵');
 
-function dieText(s: GameState, side: Side, a: Action): string {
-  const d = s.players[side].dice.find((x) => x.id === a.die);
-  if (!d) return '?';
-  return a.flip ? `${d.face}→${7 - d.face}` : `${d.face}`;
-}
-
-/** 行動の盤上効果だけを短く表す（例: 弓B1→C2・術C1→D2）。 */
-export function effectText(s: GameState, side: Side, a: Action): string {
-  const P = (id?: string) => (id ? pieceById(s, id) : null);
-  const p = P(a.piece);
-  const t = P(a.target);
-  switch (a.kind) {
-    case 'move':
-    case 'step':
-      return `${pieceLabel(p!)}→${sqName(a.to!)}`;
-    case 'attack': {
-      const killed = t!.hp <= 1;
-      return t!.kind === 'K'
-        ? `${pieceLabel(p!)}が王${sqName(t!.sq)}に1ダメージ`
-        : `${pieceLabel(p!)}が${pieceLabel(t!)}を${killed ? '撃破' : '攻撃'}`;
-    }
-    case 'sanct':
-      return `${pieceLabel(p!)}から聖域攻撃、王に1ダメージ`;
-    case 'tech':
-      switch (a.tech) {
-        case 7: {
-          const q = P(a.piece2)!;
-          return `${pieceLabel(p!)}と${pieceLabel(q)}を交換`;
-        }
-        case 8:
-        case 9:
-          return `敵${pieceLabel(t!)}→${sqName(a.to!)}`;
-        case 10:
-          return `${pieceLabel(p!)}と敵${pieceLabel(t!)}を交換`;
-        case 11: {
-          const markers = joinMarkers(s, side, a.piece!, a.to!);
-          const mk = markers.length ? `${pieceLabel(markers[0])}を目印に` : '';
-          return `${mk}${pieceLabel(p!)}→${sqName(a.to!)}`;
-        }
-        case 12: {
-          const q = P(a.piece2)!;
-          const [df, dr] = DIRS8[a.dir!];
-          return `${pieceLabel(p!)}→${sqName(offset(p!.sq, df, dr))}・${pieceLabel(q)}→${sqName(offset(q.sq, df, dr))}`;
-        }
-        default:
-          return `${pieceLabel(p!)}→${sqName(a.to!)}`;
-      }
-  }
-}
-
-/** 記録の変化の説明（未記録の技のときのみ）。 */
-export function recordText(s: GameState, side: Side, a: Action): string {
-  if (a.kind !== 'tech' || !a.tech) return '';
-  const ps = s.players[side];
-  const name = techName(a.tech);
-  if (ps.records.includes(a.tech)) return `記録の${name}`;
-  if (a.record === undefined) return '';
-  if (a.record < 0) return '今回だけ使う';
-  const old = ps.records[a.record];
-  return old ? `${techName(old)}を忘れて${name}を残す` : `${name}を覚える`;
-}
-
-/** ログ1行（例: 先手 6 隊列 弓B1→C2・術C1→D2（隊列を覚える））。 */
-export function describeAction(s: GameState, side: Side, a: Action): string {
-  const die = dieText(s, side, a);
-  const eff = effectText(s, side, a);
-  switch (a.kind) {
-    case 'move':
-      return `${die}で移動 ${eff}`;
-    case 'step':
-      return `${die}を一歩 ${eff}`;
-    case 'attack':
-      return `${die}で攻撃 ${eff}`;
-    case 'sanct':
-      return `${die}で${eff}`;
-    case 'tech': {
-      const rec = recordText(s, side, a);
-      return `${die}で${techName(a.tech!)} ${eff}${rec ? `（${rec}）` : ''}`;
-    }
-  }
-}
-
+/** 手の内容（誰が、は含めない） */
 export function describeEvent(before: GameState, ev: GameEvent): string {
   switch (ev.e) {
-    case 'deal': {
-      const cards = ev.cards.map((c) => `${c.owner === 'both' ? '共通' : SIDE_NAME[c.owner]}:${techName(c.tech)}`).join(' ');
-      return `第${ev.round}ラウンド 先手${ev.dice[0].join('・')} 後手${ev.dice[1].join('・')} ${cards}`;
-    }
-    case 'act':
-      return `${SIDE_NAME[ev.side]} ${describeAction(before, ev.side, ev.a)}`;
-    case 'forfeit': {
-      const d = before.players[ev.side].dice.find((x) => x.id === ev.die);
-      return `${SIDE_NAME[ev.side]} 動かせる手がなく ${d?.face ?? '?'} を放棄`;
-    }
+    case 'start':
+      return `対局開始。技石は「${TECHS[ev.stones[0].tech].name}」と「${TECHS[ev.stones[1].tech].name}」`;
     case 'resign':
-      return `${SIDE_NAME[ev.side]} 投了`;
+      return '投了';
     case 'timeout':
-      return `${SIDE_NAME[ev.side]} 時間切れ`;
+      return '時間切れ';
+    case 'act': {
+      const { a } = ev;
+      const tech = TECHS[before.hands[ev.side].techs[a.slot]].name;
+      const target = pieceAt(before, a.to);
+      const hit = target >= 0 ? pieceName(target) : '';
+      let text: string;
+      if (a.kind === 'shoot') text = `「${tech}」で${sqName(a.to)}の${hit}を射た`;
+      else text = `「${tech}」で${pieceName(a.piece)}を${sqName(before.sq[a.piece])}から${sqName(a.to)}へ${hit ? `進め、${hit}を取った` : ''}`;
+      const stone = stoneFor(before, a);
+      if (stone) {
+        const name = TECHS[stone.tech].name;
+        const slot = learnSlot(a);
+        text += slot !== null ? `。「${TECHS[before.hands[ev.side].techs[slot]].name}」を「${name}」に入れ替えた` : `。「${name}」の石は取らなかった`;
+      }
+      return text;
+    }
+  }
+}
+
+/** 終わり方の説明 */
+export function describeResult(r: Result, names: readonly [string, string]): string {
+  if (r.winner === null) return `${r.ply}手まで進んだので引き分け`;
+  const win = names[r.winner];
+  const lose = names[(1 - r.winner) as Side];
+  switch (r.reason) {
+    case 'king':
+      return `${win}が王を取った`;
+    case 'throne':
+      return `${win}の王が玉座を守りきった`;
+    case 'resign':
+      return `${lose}が投了した`;
+    case 'timeout':
+      return `${lose}の時間切れ`;
+    case 'limit':
+      return '引き分け';
   }
 }

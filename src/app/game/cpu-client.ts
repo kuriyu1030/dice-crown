@@ -1,7 +1,7 @@
 /** CPUの思考を Web Worker に依頼する。古い局面への返答は捨てる。 */
 import { chooseAction, type CpuLevel } from '../../ai/cpu.ts';
 import type { CpuRequest, CpuResponse } from '../../ai/worker.ts';
-import { SeededRng, type Action, type DealEvent, type GameState } from '../../engine/index.ts';
+import { SeededRng, type Action, type GameState } from '../../engine/index.ts';
 
 function seed(): number[] {
   const a = new Uint32Array(4);
@@ -37,14 +37,14 @@ export class CpuClient {
     return this.worker;
   }
 
-  async request(state: GameState, level: CpuLevel, history: DealEvent[]): Promise<Action> {
+  async request(state: GameState, level: CpuLevel): Promise<Action> {
     const id = ++this.seq;
-    const req: CpuRequest = { id, state, level, seed: seed(), history, timeLimitMs: 1400 };
+    const req: CpuRequest = { id, state, level, seed: seed(), timeLimitMs: 900 };
     const w = this.ensure();
     if (!w) {
       // Worker が使えない環境では同じ処理をこの場で行う
       await new Promise((r) => setTimeout(r, 0));
-      return chooseAction(state, { level, rng: new SeededRng(req.seed), history, timeLimitMs: 800 });
+      return chooseAction(state, { level, rng: new SeededRng(req.seed), timeLimitMs: 500 });
     }
     return new Promise<Action>((resolve, reject) => {
       this.waits.set(id, { resolve, reject, version: state.version });

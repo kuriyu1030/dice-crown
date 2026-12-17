@@ -3,7 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { CPU_LEVEL_NAME, type CpuLevel } from '../ai/cpu.ts';
 import { audio } from './audio.ts';
 import { GameView } from './game/GameView.tsx';
-import { timelineFromEvents, type GameHost } from './game/host.ts';
+import { timelineFromEvents } from './game/host.ts';
 import { LocalHost, newSeries } from './game/local-host.ts';
 import { codeFromHash, health } from './net/api.ts';
 import { OnlineHost } from './net/online-host.ts';
@@ -13,21 +13,24 @@ import { HistoryScreen } from './screens/HistoryScreen.tsx';
 import { Home } from './screens/Home.tsx';
 import { SettingsScreen } from './screens/SettingsScreen.tsx';
 import { OnlineSetup, RoomScreen } from './screens/OnlineScreens.tsx';
-import { CpuSetup, FriendSetup, type SideChoice } from './screens/Setup.tsx';
+import { CpuSetup, FriendSetup, Page, type SideChoice } from './screens/Setup.tsx';
 import {
   clearSave,
   loadHistory,
   loadSave,
   loadSettings,
-  loadTutorial,
+  markTutorialDone,
+  readSave,
   saveSettings,
+  tutorialDone,
   type HistoryItem,
   type SavedGame,
   type SeriesInfo,
   type Settings,
 } from './storage.ts';
-import { FinalScreen, LessonScreen, RecordScreen, TutorialMenu } from './tutorial/TutorialScreens.tsx';
+import { TutorialScreen } from './tutorial/TutorialScreen.tsx';
 import { ReplayView } from './ui/ReplayView.tsx';
+import { Rules } from './ui/RulesSheet.tsx';
 
 type Screen =
   | { k: 'home' }
@@ -36,11 +39,9 @@ type Screen =
   | { k: 'settings'; back: Screen }
   | { k: 'history' }
   | { k: 'replay'; item: HistoryItem }
-  | { k: 'game'; host: GameHost; title: string }
+  | { k: 'game'; host: LocalHost; title: string }
   | { k: 'tutorial' }
-  | { k: 'lesson'; index: number }
-  | { k: 'final' }
-  | { k: 'record'; back: Screen }
+  | { k: 'rules' }
   | { k: 'online'; code?: string }
   | { k: 'room'; host: OnlineHost };
 
@@ -72,6 +73,12 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => onUpdateReady(setUpdateReady), []);
+  // 前のルールで途中だった対局は続けられないので、そのことを伝えて片付ける
+  useEffect(() => {
+    if (readSave() !== 'old') return;
+    clearSave();
+    setNotice('ルールが新しくなったため、途中だった前の対局は終了しました。');
+  }, []);
   // オンライン対戦が使えるか（使えなくても端末内の対戦はそのまま遊べる）
   useEffect(() => {
     let alive = true;
@@ -94,11 +101,11 @@ export function App() {
     document.documentElement.classList.toggle('reduce-motion', settings.reduceMotion);
   }, [settings]);
   useEffect(() => {
-    audio.setBgmWanted(screen.k === 'game' || screen.k === 'lesson' || screen.k === 'final' || (screen.k === 'room' && !!screen.host.room?.match));
+    audio.setBgmWanted(screen.k === 'game' || screen.k === 'tutorial' || (screen.k === 'room' && !!screen.host.room?.match));
   }, [screen.k]);
   useEffect(() => {
     if (!notice) return;
-    const id = setTimeout(() => setNotice(null), 3200);
+    const id = setTimeout(() => setNotice(null), 4500);
     return () => clearTimeout(id);
   }, [notice]);
 
@@ -165,19 +172,24 @@ export function App() {
     } catch {
       clearSave();
       setSave(null);
-      setNotice('保存されていた対局を読み込めませんでした（ルールの版が違う可能性があります）。');
+      setNotice('保存されていた対局を読み込めませんでした。');
       setScreen({ k: 'home' });
       return;
     }
-    const title = mode === 'cpu' ? `CPU対戦（${CPU_LEVEL_NAME[level ?? 'standard']}）` : '同じ端末で対戦';
+    const title = mode === 'cpu' ? `CPU対戦（${CPU_LEVEL_NAME[level ?? 'beginner']}）` : '同じ端末の対戦';
     setScreen({ k: 'game', host, title });
   }
 
   const startCpu = (level: CpuLevel, side: SideChoice) => {
-    const series = newSeries(['あなた', `CPU（${CPU_LEVEL_NAME[level]}）`]);
-    if (side === 'first') series.first = 0;
-    if (side === 'second') series.first = 1;
-    startLocal('cpu', series, level);
+    startLocal('cpu', newSeries(['あなた', 'CPU'], side === 'first' ? 0 : side === 'second' ? 1 : undefined), level);
+  };
+  const startTutorial = () => {
+    audio.unlock();
+    setScreen({ k: 'tutorial' });
+  };
+  const finishTutorial = () => {
+    markTutorialDone();
+    startCpu('beginner', 'first');
   };
 
   let body;
@@ -188,9 +200,11 @@ export function App() {
           save={save}
           updateReady={updateReady}
           onlineAvailable={online}
+          learned={tutorialDone()}
           roomCode={seats[0]?.code ?? null}
           onRoom={() => seats[0] && enterRoom(seats[0])}
-          onTutorial={() => setScreen(loadTutorial().done.length === 0 ? { k: 'lesson', index: 0 } : { k: 'tutorial' })}
+          onTutorial={startTutorial}
+          onRules={() => setScreen({ k: 'rules' })}
           onCpu={() => setScreen({ k: 'cpu' })}
           onFriend={() => setScreen({ k: 'friend' })}
           onResume={() => save && startLocal(save.mode, save.series, save.level, save)}
@@ -204,41 +218,19 @@ export function App() {
       body = <CpuSetup onStart={startCpu} onBack={goHome} />;
       break;
     case 'tutorial':
-      body = (
-        <TutorialMenu
-          onLesson={(index) => setScreen({ k: 'lesson', index })}
-          onFinal={() => setScreen({ k: 'final' })}
-          onRecord={() => setScreen({ k: 'record', back: { k: 'tutorial' } })}
-          onCpu={() => setScreen({ k: 'cpu' })}
-          onBack={goHome}
-        />
-      );
+      body = <TutorialScreen settings={settings} onDone={finishTutorial} onQuit={goHome} />;
       break;
-    case 'lesson':
+    case 'rules':
       body = (
-        <LessonScreen
-          index={screen.index}
-          settings={settings}
-          onIndex={(index) => setScreen({ k: 'lesson', index })}
-          onMenu={() => setScreen({ k: 'tutorial' })}
-          onFinal={() => setScreen({ k: 'final' })}
-          onSettings={() => setScreen({ k: 'settings', back: screen })}
-        />
+        <Page title="ルール" onBack={goHome}>
+          <button type="button" class="btn btn-gold" onClick={startTutorial}>
+            動かして覚える（約1分）
+          </button>
+          <section class="panel">
+            <Rules />
+          </section>
+        </Page>
       );
-      break;
-    case 'final':
-      body = (
-        <FinalScreen
-          settings={settings}
-          onMenu={() => setScreen({ k: 'tutorial' })}
-          onRecord={() => setScreen({ k: 'record', back: { k: 'final' } })}
-          onCpu={() => setScreen({ k: 'cpu' })}
-          onSettings={() => setScreen({ k: 'settings', back: screen })}
-        />
-      );
-      break;
-    case 'record':
-      body = <RecordScreen settings={settings} onClose={() => setScreen(screen.back)} />;
       break;
     case 'friend':
       body = <FriendSetup onHotseat={(names) => startLocal('hotseat', newSeries(names))} onOnline={() => setScreen({ k: 'online' })} onBack={goHome} />;
@@ -277,32 +269,7 @@ export function App() {
       break;
     case 'replay': {
       const h = screen.item;
-      let tl;
-      try {
-        tl = timelineFromEvents(h.matchId, h.config, h.events);
-      } catch {
-        tl = null;
-      }
-      body = tl ? (
-        <ReplayView
-          timeline={tl}
-          index={0}
-          names={h.names}
-          view={h.mySide ?? 0}
-          settings={settings}
-          title="対局の再生"
-          onClose={() => setScreen({ k: 'history' })}
-        />
-      ) : (
-        <main class="screen">
-          <div class="screen-inner">
-            <p>この対局は再生できません（ルールの版が違います）。</p>
-            <button type="button" class="btn" onClick={() => setScreen({ k: 'history' })}>
-              戻る
-            </button>
-          </div>
-        </main>
-      );
+      body = <ReplayView timeline={timelineFromEvents(h.matchId, h.events)} index={0} names={h.names} view={h.mySide ?? 0} onClose={() => setScreen({ k: 'history' })} />;
       break;
     }
     case 'game':
@@ -312,6 +279,7 @@ export function App() {
           host={screen.host}
           settings={settings}
           title={screen.title}
+          series={screen.host.series}
           onExit={goHome}
           onOpenSettings={() => setScreen({ k: 'settings', back: screen })}
         />

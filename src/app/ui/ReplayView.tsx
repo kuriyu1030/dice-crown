@@ -1,38 +1,16 @@
-/** 局面の再生（見るだけ。対局の状態は変えない）。 */
+/** 対局を振り返る（見るだけ。対局の状態は変えない） */
 import { useEffect, useState } from 'preact/hooks';
-import { SIDE_NAME, describeEvent, type Side, type Sq } from '../../engine/index.ts';
+import { SIDE_NAME, describeEvent, type Side } from '../../engine/index.ts';
 import type { TimelineEntry } from '../game/host.ts';
-import type { Settings } from '../storage.ts';
+import { lastMove } from '../game/story.ts';
 import { Board } from './Board.tsx';
-import { OpponentBar } from './parts.tsx';
+import { MiniHand } from './Hand.tsx';
+import { PlayerBar } from './PlayerBar.tsx';
 
-function moveMarks(t: TimelineEntry): { from: Sq[]; to: Sq[] } | null {
-  if (t.ev.e !== 'act') return null;
-  const from: Sq[] = [];
-  const to: Sq[] = [];
-  t.before.pieces.forEach((p, i) => {
-    const q = t.after.pieces[i];
-    if (p.sq >= 0 && q.sq >= 0 && p.sq !== q.sq) {
-      from.push(p.sq);
-      to.push(q.sq);
-    } else if (p.sq >= 0 && (q.sq < 0 || q.hp < p.hp)) to.push(p.sq);
-  });
-  return { from, to };
-}
-
-export function ReplayView(props: {
-  timeline: readonly TimelineEntry[];
-  index: number;
-  names: [string, string];
-  view: Side;
-  settings: Settings;
-  onClose(): void;
-  title?: string;
-  note?: (index: number) => string | undefined;
-}) {
+export function ReplayView(props: { timeline: readonly TimelineEntry[]; index: number; names: readonly [string, string]; view: Side; onClose(): void }) {
   const max = props.timeline.length - 1;
   const [i, setI] = useState(Math.min(Math.max(0, props.index), max));
-  const t = props.timeline[i];
+  const go = (n: number) => setI(Math.min(max, Math.max(0, n)));
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft') setI((x) => Math.max(0, x - 1));
@@ -42,76 +20,49 @@ export function ReplayView(props: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [max]);
-  if (!t) {
-    return (
-      <div class="screen">
-        <div class="screen-inner">
-          <p>再生できる手がありません。</p>
-          <button type="button" class="btn" onClick={props.onClose}>
-            戻る
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const t = props.timeline[i];
   const s = t.after;
-  const text = describeEvent(t.before, t.ev);
-  const note = props.note?.(i);
-  const top = (1 - props.view) as Side;
+  const m = lastMove(t);
+  const bar = (side: Side) => (
+    <PlayerBar state={s} side={side} name={props.names[side]} active={m?.side === side} clock={null}>
+      <MiniHand hand={s.hands[side]} who={props.names[side]} fresh={m?.side === side ? m.fresh : undefined} stamp={i} />
+    </PlayerBar>
+  );
   return (
-    <div class={`game${props.settings.reduceMotion ? ' reduce-motion' : ''}`}>
-      <div class="game-head">
-        <button type="button" class="icon-btn" aria-label="再生を閉じる" onClick={props.onClose}>
-          ✕
+    <div class="game replay">
+      <header class="game-head">
+        <button type="button" class="icon-btn" aria-label="振り返りを閉じる" onClick={props.onClose}>
+          ←
         </button>
-        <div class="title">{props.title ?? '再生'}</div>
+        <h1 class="turn-banner">対局を振り返る</h1>
         <span class="chip">
-          {i + 1}/{max + 1}
+          {s.ply}手 / {props.timeline[max].after.ply}手
         </span>
+      </header>
+      <div class="foe-area">{bar((1 - props.view) as Side)}</div>
+      <div class="board-area">
+        <Board state={s} view={props.view} last={m} fallen={m?.fallen ?? null} coords label="対局の盤" />
       </div>
-      <div class="game-main">
-        <div class="side-col">
-          <OpponentBar s={s} side={top} name={props.names[top]} active={false} clock={null} />
-        </div>
-        <div class="board-area">
-          <Board
-            state={s}
-            viewSide={props.view}
-            marks={[]}
-            tapped={[]}
-            preview={null}
-            lastMove={moveMarks(t)}
-            threat={null}
-            showZone={false}
-            kanji={props.settings.kanji}
-            coords={props.settings.coords}
-            interactive={false}
-            onTap={() => {}}
-          />
-        </div>
-        <div class="side-col">
-          <OpponentBar s={s} side={props.view} name={props.names[props.view]} active={false} clock={null} />
-          <section class="actionbar" aria-live="polite">
-            <div class="summary">
-              {t.ev.e === 'deal' ? '' : `${SIDE_NAME[t.ev.side]}：`}
-              {text.replace(/^(先手|後手) /, '')}
-            </div>
-            {note && <div class="detail">{note}</div>}
-            <div class="row" style={{ justifyContent: 'space-between' }}>
-              <button type="button" class="btn btn-small" onClick={() => setI(0)} disabled={i === 0} aria-label="最初へ">
-                ⏮
-              </button>
-              <button type="button" class="btn btn-small" onClick={() => setI((x) => Math.max(0, x - 1))} disabled={i === 0} aria-label="1手戻る">
-                ◀ 戻る
-              </button>
-              <button type="button" class="btn btn-small" onClick={() => setI((x) => Math.min(max, x + 1))} disabled={i === max} aria-label="1手進む">
-                進む ▶
-              </button>
-              <button type="button" class="btn btn-small" onClick={() => setI(max)} disabled={i === max} aria-label="最後へ">
-                ⏭
-              </button>
-            </div>
-          </section>
+      <div class="me-area">
+        {bar(props.view)}
+        <section class="message" aria-live="polite">
+          <div class="msg-text">
+            <b>{t.ev.e === 'start' ? describeEvent(t.before, t.ev) : `${SIDE_NAME[t.ev.side]}：${describeEvent(t.before, t.ev)}`}</b>
+          </div>
+        </section>
+        <div class="replay-ctl">
+          <button type="button" class="btn" onClick={() => go(0)} disabled={i === 0}>
+            最初
+          </button>
+          <button type="button" class="btn btn-gold" onClick={() => go(i - 1)} disabled={i === 0} data-testid="replay-prev">
+            ← 前の手
+          </button>
+          <button type="button" class="btn btn-gold" onClick={() => go(i + 1)} disabled={i === max} data-testid="replay-next">
+            次の手 →
+          </button>
+          <button type="button" class="btn" onClick={() => go(max)} disabled={i === max}>
+            最後
+          </button>
         </div>
       </div>
     </div>

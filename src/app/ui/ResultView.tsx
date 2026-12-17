@@ -1,79 +1,87 @@
-/** 結果画面: 理由・最後の3手・決め手の技の局面・ワンタップ再戦。記録は次の対局に持ち越さない。 */
-import { SIDE_NAME } from '../../engine/index.ts';
-import { decisiveLink, lastMoves, resultReason, resultTitle } from '../game/analysis.ts';
-import type { GameHost, RematchView } from '../game/host.ts';
-import { CrownIcon } from './art.tsx';
+/** 結果。勝敗の理由と、両者が最後に持っていた技を並べて見せる */
+import { useEffect, useRef } from 'preact/hooks';
+import { START_TECHS, TECHS, describeResult, type Side, type TechId } from '../../engine/index.ts';
+import type { GameHost } from '../game/host.ts';
+import { recap } from '../game/story.ts';
+import type { SeriesInfo } from '../storage.ts';
+import { CrownIcon, MoveDiagram } from './art.tsx';
 
-export function ResultView(props: {
-  host: GameHost;
-  rematch: RematchView | null;
-  onReplay(i: number): void;
-  onHide(): void;
-  onExit(): void;
-  /** 招待ルームを出る */
-  onLeave?(): void;
-}) {
+function Final({ techs, name, side, won }: { techs: readonly TechId[]; name: string; side: Side; won: boolean }) {
+  return (
+    <div class={`final${won ? ' won' : ''}`}>
+      <div class="pname">
+        <span class={`side-mark s${side}`} aria-hidden="true" />
+        <span class="who">{name}</span>
+      </div>
+      <div class="final-techs">
+        {techs.map((t, i) => (
+          <span key={i} class={START_TECHS.includes(t) ? 'base' : ''}>
+            <b>{TECHS[t].mark}</b>
+            <MoveDiagram tech={t} />
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function ResultView(props: { host: GameHost; series?: SeriesInfo; onReplay(): void; onExit(): void; onBoard(): void }) {
   const { host } = props;
   const s = host.state;
   const r = s.result!;
-  const my = host.mySide();
-  const title = resultTitle(r, my, host.names);
-  const reason = resultReason(r, host.names, s);
-  const moves = lastMoves(host.timeline, 3);
-  const link = decisiveLink(host.timeline, r);
-  const lost = my !== null && r.winner !== null && r.winner !== my;
+  const me = host.mySide();
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => box.current?.focus(), []);
+  const head = r.winner === null ? '引き分け' : me === null ? `${host.names[r.winner]}の勝ち` : r.winner === me ? '勝ち！' : '負け…';
+  const rc = recap(host.timeline);
+  const bottom = host.viewSide();
+  const top = (1 - bottom) as Side;
+  const rematch = host.rematch();
+  const fav = me === null ? null : rc.favorite[me];
+  const next = rc.unseen[r.ply % (rc.unseen.length || 1)] ?? null;
+  const status = host.status();
+  const ser = props.series;
   return (
-    <div class="result" role="dialog" aria-modal="true" aria-label="対局結果">
-      <div class="result-card">
-        <CrownIcon class="result-crown" muted={lost || r.winner === null} />
-        <h2>{title}</h2>
-        <div class="reason">{reason}</div>
-        <div class="muted" style={{ textAlign: 'center', fontSize: '0.82rem' }}>
-          第{r.round}ラウンド・通算{r.atPly}手 ／ 王のHP 先手{r.kingHp[0]}・後手{r.kingHp[1]}
+    <div class="result-backdrop">
+      <div class={`result${me !== null && r.winner === me ? ' win' : ''}`} role="dialog" aria-modal="true" aria-label="対局結果" tabIndex={-1} ref={box}>
+        {r.winner !== null && (me === null || r.winner === me) && <CrownIcon class="result-crown" />}
+        <h2>{head}</h2>
+        <p class="reason">{describeResult(r, host.names)}</p>
+        <div class="finals">
+          <Final techs={rc.techs[bottom]} name={host.names[bottom]} side={bottom} won={r.winner === bottom} />
+          <Final techs={rc.techs[top]} name={host.names[top]} side={top} won={r.winner === top} />
         </div>
-        {moves.length > 0 && (
-          <div class="moves">
-            <div class="faint" style={{ background: 'none', padding: 0, fontSize: '0.78rem' }}>
-              最後の{moves.length}手（押すと再生）
-            </div>
-            {moves.map((m) => (
-              <button type="button" key={m.index} class="btn btn-small btn-ghost" style={{ justifyContent: 'flex-start', textAlign: 'left' }} onClick={() => props.onReplay(m.index)}>
-                {SIDE_NAME[m.side]}：{m.text.replace(/^(先手|後手) /, '')}
-              </button>
-            ))}
-          </div>
-        )}
-        {link && (
-          <button type="button" class="btn" onClick={() => props.onReplay(link.index)}>
-            {link.label}を見る
-          </button>
-        )}
-        <p class="faint" style={{ fontSize: '0.78rem', margin: 0, textAlign: 'center' }}>
-          覚えた技は次の対局に持ち越しません。
+        <p class="result-note">
+          {r.ply}手。{fav ? `いちばん使った新しい技は「${TECHS[fav].name}」。` : ''}
+          {next && r.ply >= 10 && `今回は「${TECHS[next].name}」の出番がありませんでした。`}
         </p>
-        {props.rematch && (
-          <button type="button" class="btn btn-gold btn-wide" disabled={!props.rematch.enabled} onClick={props.rematch.request} data-testid="rematch">
-            {props.rematch.label}
-          </button>
+        {ser && ser.games > 1 && (
+          <p class="faint small">
+            通算 {ser.players[0]} {ser.wins[0]}勝 ／ {ser.players[1]} {ser.wins[1]}勝{ser.draws ? ` ／ 引き分け${ser.draws}` : ''}
+          </p>
         )}
-        {props.rematch?.note && (
-          <div class="muted" style={{ textAlign: 'center', fontSize: '0.85rem' }} aria-live="polite">
-            {props.rematch.note}
+        {status && <p class="small">{status}</p>}
+        <div class="result-actions">
+          {rematch && (
+            <>
+              <button type="button" class="btn btn-gold btn-wide" disabled={!rematch.enabled} onClick={() => rematch.request()} data-testid="rematch">
+                {rematch.label}
+              </button>
+              {rematch.note && <p class="faint small">{rematch.note}</p>}
+            </>
+          )}
+          <div class="two">
+            <button type="button" class="btn" onClick={props.onReplay} data-testid="open-replay">
+              振り返る
+            </button>
+            <button type="button" class="btn" onClick={props.onBoard}>
+              盤を見る
+            </button>
           </div>
-        )}
-        <div class="menu-row">
-          <button type="button" class="btn" onClick={props.onHide}>
-            盤面を見る
-          </button>
-          <button type="button" class="btn" onClick={props.onExit}>
+          <button type="button" class="btn btn-ghost" onClick={props.onExit}>
             タイトルへ
           </button>
         </div>
-        {props.onLeave && (
-          <button type="button" class="btn btn-ghost btn-small" onClick={props.onLeave}>
-            ルームを出る
-          </button>
-        )}
       </div>
     </div>
   );

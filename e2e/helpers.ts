@@ -1,59 +1,5 @@
 import { expect, type Page } from '@playwright/test';
 
-/** 盤上の候補（危険表示以外の印）があるマス */
-const MARKED = '.cell:has(.mark:not(.danger))';
-
-const DEBUG = !!process.env.E2E_DEBUG;
-const log = (...a: unknown[]) => {
-  if (DEBUG) console.log(...a);
-};
-
-/**
- * 画面の操作だけで1手指す。駒（選べる駒の印）→ 行き先・相手（攻撃を優先）→ 確定。
- * 返り値: 指せたら true。
- */
-export async function playOneMove(page: Page, rnd: () => number): Promise<boolean> {
-  const confirm = page.getByTestId('confirm');
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const actors = page.locator('.cell:has(.mark.actor)');
-    try {
-      await actors.first().waitFor({ state: 'attached', timeout: 5000 });
-    } catch {
-      return false;
-    }
-    const n = await actors.count();
-    log('試行', attempt, '駒候補', n);
-    const first = actors.nth(Math.floor(rnd() * n));
-    log(' 駒', await first.getAttribute('data-sq'));
-    await first.click();
-    for (let step = 0; step < 3; step++) {
-      if (await confirm.isVisible()) {
-        await confirm.click();
-        return true;
-      }
-      const attack = page.locator('.cell:has(.mark.attack), .cell:has(.mark.sanct)');
-      const marked = page.locator(MARKED);
-      const na = await attack.count();
-      const nm = await marked.count();
-      log(' 攻撃印', na, '印', nm, '選択中', await page.locator('.cell.tapped').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.sq)));
-      if (na > 0) await attack.nth(Math.floor(rnd() * na)).click();
-      else if (nm > 0) await marked.nth(Math.floor(rnd() * nm)).click();
-      else {
-        log(' 案内', await page.locator('.actionbar .hint').textContent());
-        break;
-      }
-    }
-    if (await confirm.isVisible()) {
-      await confirm.click();
-      return true;
-    }
-    // 組み合わせが完成しなければ選び直す
-    const reset = page.getByRole('button', { name: /選択を解除|取り消す/ });
-    if (await reset.first().isVisible()) await reset.first().click();
-  }
-  return false;
-}
-
 export function seeded(seed: number): () => number {
   let x = seed >>> 0 || 1;
   return () => {
@@ -64,25 +10,64 @@ export function seeded(seed: number): () => number {
   };
 }
 
-/** 結果画面が出るまで、手番のたびに1手指す（相手がCPUなら待つ） */
-export async function playUntilOver(page: Page, rnd: () => number, maxMoves = 200): Promise<number> {
-  let moves = 0;
-  const result = page.getByRole('dialog', { name: '対局結果' });
-  while (moves < maxMoves) {
-    if (await result.isVisible()) return moves;
-    const myTurn = await page.locator('.turn-banner.me').isVisible();
-    if (!myTurn) {
-      await page.waitForTimeout(150);
+export const game = (page: Page) => page.locator('.game');
+export const square = (page: Page, q: string) => page.locator(`.cell[data-sq="${q}"]`);
+export const result = (page: Page) => page.getByRole('dialog', { name: '対局結果' });
+const count = (page: Page) => game(page).getAttribute('data-ply');
+
+/** 行き先を押したあとに聞かれること（どの技で・どれと入れ替える・確かめる）に答える */
+export async function answer(page: Page, rnd: () => number, before: string | null): Promise<void> {
+  for (let i = 0; i < 4 && (await count(page)) === before; i++) {
+    const sure = page.getByTestId('confirm');
+    const ask = page.locator('.card.ask');
+    if (await sure.isVisible()) await sure.click();
+    else if (await ask.count()) await ask.nth(Math.floor(rnd() * (await ask.count()))).click();
+    else break;
+  }
+}
+
+/** 画面の操作だけで1手指す。駒 → 行き先（取れる敵を優先）→ 聞かれたら答える */
+export async function playOneMove(page: Page, rnd: () => number): Promise<void> {
+  const before = await count(page);
+  const movable = page.locator('.cell[data-movable]');
+  await movable.first().waitFor({ state: 'attached', timeout: 8000 });
+  const n = await movable.count();
+  await movable.nth(Math.floor(rnd() * n)).click();
+  const capture = page.locator('.cell[data-dest="capture"]');
+  const any = page.locator('.cell[data-dest]');
+  await any.first().waitFor({ state: 'attached', timeout: 4000 });
+  const pool = (await capture.count()) ? capture : any;
+  await pool.nth(Math.floor(rnd() * (await pool.count()))).click();
+  await answer(page, rnd, before);
+  await expect.poll(() => count(page), { timeout: 8000 }).not.toBe(before);
+}
+
+/** 結果が出るまで、手番のたびに1手指す（相手がCPUなら待つ） */
+export async function playUntilOver(page: Page, rnd: () => number, max = 120): Promise<number> {
+  for (let moves = 0; moves < max; ) {
+    if (await result(page).isVisible()) return moves;
+    if (!(await page.locator('.turn-banner.me').isVisible())) {
+      await page.waitForTimeout(120);
       continue;
     }
-    const before = await page.locator('.game-head .chip').first().textContent();
-    const ok = await playOneMove(page, rnd);
-    expect(ok, '指せる手が見つからない').toBe(true);
+    await playOneMove(page, rnd);
     moves++;
-    // 局面が進むのを待つ（手数表示か手番が変わる）
-    await expect
-      .poll(async () => (await result.isVisible()) || (await page.locator('.game-head .chip').first().textContent()) !== before, { timeout: 8000 })
-      .toBe(true);
   }
-  return moves;
+  await expect(result(page)).toBeVisible();
+  return max;
+}
+
+/** 画面からはみ出しや切れがないことを確かめる */
+export async function expectFits(page: Page, where: string): Promise<void> {
+  const bad = await page.evaluate(() => {
+    const out: string[] = [];
+    const root = document.documentElement;
+    if (root.scrollWidth > innerWidth) out.push(`横に${root.scrollWidth - innerWidth}pxはみ出し`);
+    const g = document.querySelector('.game');
+    if (g && g.scrollHeight > g.clientHeight + 1) out.push(`縦に${g.scrollHeight - g.clientHeight}pxはみ出し`);
+    for (const e of document.querySelectorAll('.message,.card-short,.btn,.final,.result,.pbar,.card,.mini-hand'))
+      if (e.scrollWidth > e.clientWidth + 1 || (e.matches('.message') && e.scrollHeight > e.clientHeight + 1)) out.push(`切れ: ${e.className} ${e.textContent}`);
+    return out;
+  });
+  expect(bad, where).toEqual([]);
 }

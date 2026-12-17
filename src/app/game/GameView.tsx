@@ -1,814 +1,395 @@
-/**
- * 対局画面。縦画面では上から「相手の情報 → 手番 → 盤 → 自分のダイスと札 → 行動の予告と確定」。
- * 横長の画面では盤の右側に情報を並べる。
- */
-import type { ComponentChildren } from 'preact';
-import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
-import {
-  SIDE_NAME,
-  availableTechs,
-  currentSide,
-  describeEvent,
-  effectText,
-  kingOf,
-  legalActions,
-  previewAction,
-  recordText,
-  techBlockReason,
-  techName,
-  type Action,
-  type GameState,
-  type Side,
-  type Sq,
-  type TechId,
-} from '../../engine/index.ts';
+/** 対局画面。状態はホストが持ち、ここでは「選ぶ・見せる」だけを行う */
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { TECHS, baseMoves, captures, kingOf, onThrone, outlook, pieceAt, stoneAt, type PieceId, type Side, type Slot, type Sq, type TechId } from '../../engine/index.ts';
 import { audio, vibrate } from '../audio.ts';
-import type { Settings } from '../storage.ts';
-import { Board } from '../ui/Board.tsx';
-import { DieButton, KingHp, OpponentBar, SideMark, TechCard, ClockFace } from '../ui/parts.tsx';
+import type { SeriesInfo, Settings } from '../storage.ts';
+import { MoveDiagram } from '../ui/art.tsx';
+import { Board, type DestMark } from '../ui/Board.tsx';
+import { MiniHand, MyHand } from '../ui/Hand.tsx';
 import { LogSheet } from '../ui/LogSheet.tsx';
-import { ResultView } from '../ui/ResultView.tsx';
+import { PlayerBar } from '../ui/PlayerBar.tsx';
 import { ReplayView } from '../ui/ReplayView.tsx';
-import type { GameHost, TimelineEntry } from './host.ts';
-import {
-  EMPTY_SELECTION,
-  buildCandidates,
-  completeCandidates,
-  defaultPay,
-  effectOptions,
-  filterBySelectors,
-  filterCandidates,
-  nextMarks,
-  payHint,
-  payKey,
-  tapSquare,
-  type Selection,
-} from './selection.ts';
-import { threatAgainst } from './threat.ts';
+import { ResultView } from '../ui/ResultView.tsx';
+import { Rules } from '../ui/RulesSheet.tsx';
+import { Sheet } from '../ui/Sheet.tsx';
+import type { Coach } from './coach.ts';
+import type { GameHost } from './host.ts';
+import { EMPTY, cancel, confirm, destinations, makeContext, movable, skipStone, stageOf, tapSlot, tapSquare, type Pick, type Step } from './selection.ts';
+import { alarmFor, lastMove, tellMove } from './story.ts';
 
-export interface GameViewProps {
-  host: GameHost;
-  settings: Settings;
+interface Message {
+  tone: 'plain' | 'warn' | 'good';
   title: string;
-  onExit(): void;
-  /** 練習・遊び方で、盤の上に出す課題 */
-  goal?: ComponentChildren;
-  /** 練習で強調するマス */
-  focus?: Sq[];
-  /** 結果画面を出さない（遊び方の課題など） */
-  hideResult?: boolean;
-  /** 操作できないときに行動欄の代わりに出す内容（遊び方の結果とボタンなど） */
-  idleBar?: ComponentChildren;
-  /** 招待ルームを出る（対局中なら投了になる） */
-  onLeave?(): void;
-  onOpenSettings?(): void;
+  body?: string;
+  tech?: TechId;
+  buttons?: { label: string; primary?: boolean; testId?: string; run(): void }[];
 }
 
-function eventSound(t: TimelineEntry): void {
-  const ev = t.ev;
-  if (ev.e === 'deal') return audio.play(ev.round === 1 ? 'dice' : 'round');
-  if (ev.e === 'forfeit') return audio.play('forfeit');
-  if (ev.e === 'resign' || ev.e === 'timeout') return;
-  if (ev.e !== 'act') return;
-  const a = ev.a;
-  if (a.kind === 'attack' || a.kind === 'sanct') {
-    const target = t.after.pieces.find((p) => p.id === a.target)!;
-    if (target.kind === 'K') return audio.play('king');
-    return audio.play(target.sq < 0 ? 'kill' : 'attack');
-  }
-  if (a.kind === 'tech') {
-    audio.play('tech');
-    if (a.record !== undefined && a.record >= 0) setTimeout(() => audio.play('record'), 160);
-    return;
-  }
-  if (a.flip) audio.play('flip');
-  audio.play(a.kind === 'step' ? 'step' : 'move');
-}
+/** 調べているもの（相手の駒・技・石。手番に関係なく見られる） */
+type Probe = { k: 'stone'; sq: Sq } | { k: 'piece'; piece: PieceId } | { k: 'slot'; side: Side; slot: Slot };
 
-/** 最後の行動の移動元・移動先（盤の強調用） */
-function lastMoveOf(timeline: readonly TimelineEntry[]): { from: Sq[]; to: Sq[] } | null {
-  for (let i = timeline.length - 1; i >= 0; i--) {
-    const t = timeline[i];
-    if (t.ev.e === 'deal') return null;
-    if (t.ev.e !== 'act') continue;
-    const from: Sq[] = [];
-    const to: Sq[] = [];
-    t.before.pieces.forEach((p, idx) => {
-      const q = t.after.pieces[idx];
-      if (p.sq >= 0 && q.sq >= 0 && p.sq !== q.sq) {
-        from.push(p.sq);
-        to.push(q.sq);
-      } else if (p.sq >= 0 && (q.sq < 0 || q.hp < p.hp)) {
-        to.push(p.sq);
-      }
-    });
-    const a = t.ev.a;
-    if (a.kind === 'attack' || a.kind === 'sanct') {
-      const att = t.before.pieces.find((p) => p.id === a.piece);
-      if (att) from.push(att.sq);
-    }
-    return { from, to };
-  }
-  return null;
-}
-
-export function GameView(props: GameViewProps) {
-  const { host, settings } = props;
-  const [, force] = useReducer((x: number) => x + 1, 0);
+export function GameView(props: { host: GameHost; settings: Settings; title: string; coach?: Coach; series?: SeriesInfo; onExit(): void; onLeave?(): void; onOpenSettings(): void }) {
+  const { host, settings, coach } = props;
+  const [, bump] = useState(0);
   useEffect(() => {
-    const off = host.subscribe(() => force(undefined));
-    // 描画から購読までの間に届いた更新（通信対戦の応答など）を取りこぼさない
-    force(undefined);
+    const off = host.subscribe(() => bump((x) => x + 1));
+    bump((x) => x + 1);
     return off;
   }, [host]);
+
   const s = host.state;
-  const me = host.controls();
+  const tl = host.timeline;
   const view = host.viewSide();
-  const traySide: Side = me ?? (host.mySide() ?? (s.phase === 'play' ? currentSide(s) : view));
-  const topSide = (1 - traySide) as Side;
+  const me = host.mySide();
+  // 下に札を並べる側。同じ端末の対戦では、盤の向きにかかわらず今指す人の札を下に出す
+  const own = me === null && s.phase === 'play' ? s.turn : view;
+  const foe = (1 - own) as Side;
+  const turn = host.controls();
+  const mine = turn !== null && !coach?.next;
 
-  // 選択は局面の版と組で持ち、局面が進んだら古い選択はその場で無効にする
-  const [selBox, setSelBox] = useState<{ v: number; sel: Selection }>({ v: s.version, sel: EMPTY_SELECTION });
-  const sel = selBox.v === s.version ? selBox.sel : EMPTY_SELECTION;
-  const setSel = (next: Selection | ((x: Selection) => Selection)) =>
-    setSelBox((box) => {
-      const cur = box.v === s.version ? box.sel : EMPTY_SELECTION;
-      return { v: s.version, sel: typeof next === 'function' ? next(cur) : next };
-    });
-  const [sheet, setSheet] = useState<'none' | 'log' | 'menu' | 'resign' | 'leave'>('none');
+  const [pick, setPick] = useState<Pick>(EMPTY);
+  const [probe, setProbe] = useState<Probe | null>(null);
+  const [sheet, setSheet] = useState<'menu' | 'rules' | 'log' | 'resign' | 'leave' | null>(null);
   const [replayAt, setReplayAt] = useState<number | null>(null);
-  const [banner, setBanner] = useState<{ text: string; key: number } | null>(null);
-  const [learned, setLearned] = useState<number | null>(null);
-  const [zoneOn, setZoneOn] = useState(settings.showDanger);
-  const [shake, setShake] = useState(0);
-  const [hitIds, setHitIds] = useState<string[]>([]);
-  const [resultHidden, setResultHidden] = useState(false);
-  const [live, setLive] = useState('');
-  const busy = useRef(-1);
+  const [showResult, setShowResult] = useState(false);
 
-  // 局面が進んだら選択を解除し、新しいイベントの音と演出を出す
-  const seen = useRef(host.timeline.length);
+  // 局面が変わったら、選び途中のものは捨てる
+  const key = `${s.matchId}:${s.version}:${coach?.step ?? ''}`;
+  const seenKey = useRef(key);
+  const fresh = seenKey.current === key;
+  const p = fresh ? pick : EMPTY;
   useEffect(() => {
-    const tl = host.timeline;
-    const fresh = tl.slice(seen.current);
-    seen.current = tl.length;
-    if (fresh.length === 0) return;
-    const texts: string[] = [];
-    let delay = 0;
-    for (const t of fresh) {
-      const ev = t.ev;
-      texts.push(describeEvent(t.before, ev));
-      const d = delay;
-      setTimeout(() => eventSound(t), d);
-      delay += ev.e === 'deal' ? 0 : 120;
-      if (ev.e === 'deal') {
-        setBanner({ text: `第${ev.round}ラウンド`, key: Date.now() });
-      } else if (ev.e === 'forfeit') {
-        const d0 = t.before.players[ev.side].dice.find((x) => x.id === ev.die);
-        setBanner({ text: `${SIDE_NAME[ev.side]}は動かせる手がなく ${d0?.face ?? ''} を放棄`, key: Date.now() });
-      } else if (ev.e === 'act') {
-        const a = ev.a;
-        if (a.kind === 'tech' && a.record !== undefined && a.record >= 0 && ev.side === traySide) setLearned(a.record);
-        if (a.kind === 'attack' || a.kind === 'sanct') {
-          setHitIds([a.target!]);
-          const target = t.after.pieces.find((p) => p.id === a.target)!;
-          if (target.side === host.mySide()) vibrate(settings.vibration, [30, 40, 30]);
-        }
-      }
+    seenKey.current = key;
+    setPick(EMPTY);
+    setProbe(null);
+  }, [key]);
+
+  const ctx = useMemo(() => makeContext(s, { allow: coach?.allow, confirmAll: settings.confirmMove && !coach }), [key, settings.confirmMove]);
+  const stage = mine ? stageOf(ctx, p) : ({ k: 'idle' } as const);
+  const last = tl.at(-1);
+  const move = lastMove(last);
+  const alarm = useMemo(() => (mine ? alarmFor(s, s.turn) : null), [key, mine]);
+
+  // ───── 音と振動（新しい手が届いたとき） ─────
+  const heard = useRef({ match: s.matchId, n: tl.length });
+  useEffect(() => {
+    const h = heard.current;
+    const added = h.match === s.matchId && tl.length === h.n + 1;
+    heard.current = { match: s.matchId, n: tl.length };
+    if (!added || !last) return;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const later = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms));
+    if (move) {
+      audio.play(move.fallen ? 'kill' : 'move');
+      if (move.fallen && me !== null && move.side !== me) vibrate(settings.vibration, 40);
+      if (move.learned) later(160, () => audio.play('record'));
+      else if (move.fresh.size) later(260, () => audio.play('dice'));
+      if (s.phase === 'play' && onThrone(s, move.side)) later(420, () => audio.play('tech'));
+      else if (s.phase === 'play' && captures(s, move.side).has(kingOf((1 - move.side) as Side))) later(420, () => audio.play('turn'));
     }
-    setLive(texts.join('。'));
-    const last = fresh[fresh.length - 1];
-    if (last.after.phase === 'over') {
-      const r = last.after.result!;
-      const my = host.mySide();
-      setTimeout(() => audio.play(r.winner === null ? 'draw' : my === null || r.winner === my ? 'win' : 'lose'), 380);
-      setResultHidden(false);
-    } else if (host.controls() !== null && fresh.some((t) => t.ev.e !== 'deal')) {
-      setTimeout(() => audio.play('turn'), 260);
+    if (s.phase === 'over') {
+      const w = s.result!.winner;
+      later(650, () => audio.play(w === null ? 'draw' : me === null || w === me ? 'win' : 'lose'));
     }
-    const id = setTimeout(() => {
-      setLearned(null);
-      setHitIds([]);
-    }, 700);
+    return () => timers.forEach(clearTimeout);
+  }, [s.matchId, tl.length]);
+
+  // 決まり手を見せてから結果を出す
+  const over = s.phase === 'over' && host.kind !== 'lesson';
+  useEffect(() => {
+    if (!over) return setShowResult(false);
+    const id = setTimeout(() => setShowResult(true), settings.reduceMotion ? 200 : 950);
     return () => clearTimeout(id);
-  }, [s.version, host.timeline.length]);
+  }, [over]);
 
-  // 候補の計算（手番の側だけ）
-  const actions = useMemo(() => (me !== null ? legalActions(s) : []), [s, me]);
-  const cands = useMemo(() => buildCandidates(s, actions), [s, actions]);
-  const selectorCands = filterBySelectors(cands, sel);
-  const live2 = filterCandidates(s, cands, sel);
-  const complete = completeCandidates(s, cands, sel);
-  const marks = me !== null ? nextMarks(s, cands, sel) : [];
-  const effects = effectOptions(complete);
-  const effect = effects.find((e) => e.effect === sel.effect) ?? effects[0] ?? null;
-  const payGroups = new Map<string, Action[]>();
-  for (const a of effect?.pays ?? []) {
-    const k = payKey(a);
-    payGroups.set(k, [...(payGroups.get(k) ?? []), a]);
-  }
-  const payOptions = [...payGroups.values()].map((g) => g[0]);
-  const defaultP = effect && me !== null ? defaultPay(s, me, payOptions) : null;
-  const chosenPayKey = sel.pay && payGroups.has(sel.pay) ? sel.pay : defaultP ? payKey(defaultP) : null;
-  const variants = chosenPayKey ? payGroups.get(chosenPayKey)! : [];
-  const finalAction: Action | null =
-    variants.length === 0 ? null : (variants.find((v) => v.record === (sel.record ?? -1)) ?? variants.find((v) => v.record === -1) ?? variants[0]);
-  const preview = useMemo(() => (finalAction && me !== null ? previewAction(s, me, finalAction) : null), [s, me, finalAction && JSON.stringify(finalAction)]);
-  // 小さい画面で予告が画面外に出たら、確定ボタンが見える位置まで送る（必要なときだけ）
-  const previewKey = finalAction ? `${s.version}:${JSON.stringify(finalAction)}` : '';
-  const autoScrolled = useRef(false);
+  // ───── 操作 ─────
+  const run = (step: Step) => {
+    setProbe(null);
+    setPick(step.pick);
+    if (step.submit) host.submit(s.turn, step.submit);
+    else if (step.pick.piece !== p.piece || step.pick.slot !== p.slot || step.pick.to !== p.to) audio.play('select');
+  };
+  const onSquare = (q: Sq) => {
+    audio.unlock();
+    if (mine) {
+      const step = tapSquare(ctx, p, q);
+      const acted = step.submit || step.pick.piece !== null;
+      if (acted || coach) return run(step);
+      setPick(step.pick);
+    }
+    // 何も選ばれなかったときは、そこにあるものを調べる
+    const on = pieceAt(s, q);
+    const next: Probe | null = on >= 0 ? { k: 'piece', piece: on } : stoneAt(s, q) ? { k: 'stone', sq: q } : null;
+    setProbe(JSON.stringify(next) === JSON.stringify(probe) ? null : next);
+  };
+  const onMySlot = (slot: Slot) => {
+    audio.unlock();
+    if (mine) {
+      const step = tapSlot(ctx, p, slot);
+      if (step.submit || step.pick !== p) return run(step);
+    }
+    if (!coach) setProbe(probe?.k === 'slot' && probe.side === own && probe.slot === slot ? null : { k: 'slot', side: own, slot });
+  };
+  const onFoeSlot = (slot: Slot) => setProbe(probe?.k === 'slot' && probe.side === foe && probe.slot === slot ? null : { k: 'slot', side: foe, slot });
+
   useEffect(() => {
-    const behavior: ScrollBehavior = settings.reduceMotion ? 'auto' : 'smooth';
-    if (!previewKey) {
-      // 確定・取り消しのあとは元の位置（手番や相手の情報が見える位置）へ戻す
-      if (autoScrolled.current) document.querySelector<HTMLElement>('.game')?.scrollTo({ top: 0, behavior });
-      autoScrolled.current = false;
-      return;
-    }
-    const btn = document.querySelector<HTMLElement>('.game [data-testid="confirm"]');
-    if (!btn) return;
-    const r = btn.getBoundingClientRect();
-    if (r.bottom > window.innerHeight || r.top < 0) {
-      btn.scrollIntoView({ block: 'nearest', behavior });
-      autoScrolled.current = true;
-    }
-  }, [previewKey]);
+    const onKey = (e: KeyboardEvent) => {
+      if (sheet || replayAt !== null || showResult || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape') {
+        setPick(cancel(p));
+        setProbe(null);
+      } else if (['1', '2', '3'].includes(e.key)) onMySlot((Number(e.key) - 1) as Slot);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
-  const shown: GameState = preview ? preview.after : s;
-  const threat = s.phase !== 'over' ? threatAgainst(shown, traySide) : null;
-
-  const tap = (q: Sq) => {
-    if (me === null) return;
-    audio.unlock();
-    const next = tapSquare(s, cands, sel, q);
-    if (next.taps.length === 0 && sel.taps.length === 0) {
-      audio.play('error');
-      setShake((x) => x + 1);
-    } else audio.play('select');
-    setSel(next);
-  };
-  const pickDie = (id: string) => {
-    audio.unlock();
-    audio.play('select');
-    setSel((x) => ({ ...x, die: x.die === id ? null : id, pay: null, record: null }));
-  };
-  const pickTech = (t: TechId) => {
-    audio.unlock();
-    audio.play('select');
-    setSel((x) => ({ ...x, tech: x.tech === t ? null : t, effect: null, pay: null, record: null }));
-  };
-  const toggleFlip = () => {
-    audio.unlock();
-    audio.play('select');
-    setSel((x) => ({ ...x, flip: x.flip === 'on' ? 'auto' : 'on', pay: null, record: null }));
-  };
-  const confirm = () => {
-    if (!finalAction || me === null) return;
-    if (busy.current === s.version) return; // 二重押し防止
-    busy.current = s.version;
-    audio.unlock();
-    vibrate(settings.vibration, 12);
-    host.submit(me, finalAction);
-  };
-
-  // 技の札の状態
-  const ps = s.players[traySide];
-  const avail = availableTechs(s, traySide);
-  const techState = (t: TechId): { used: boolean; blocked: string | null } => {
-    if (ps.usedTechs.includes(t)) return { used: true, blocked: null };
-    if (me === null || s.phase !== 'play') return { used: false, blocked: null };
-    if (!avail.includes(t)) return { used: false, blocked: null };
-    const reason = techBlockReason(s, traySide, t);
-    if (reason) return { used: false, blocked: reason };
-    if (!cands.some((c) => c.action.kind === 'tech' && c.action.tech === t)) {
-      return { used: false, blocked: '5か6のダイスが必要（1・2は反転で6・5）' };
+  // ───── 盤に出す印 ─────
+  // 遊び方では、「！」を説明する課題まで出さない
+  const warn = settings.threats && (!coach || !!coach.foeHand);
+  const dests = new Map<Sq, DestMark>();
+  if (mine && p.piece !== null) {
+    for (const [q, list] of destinations(ctx, p)) {
+      const o = outlook(s, list[0]);
+      dests.set(q, { techs: list.map((a) => s.hands[s.turn].techs[a.slot]), capture: o.captured >= 0, risky: warn && !o.wins && (o.exposed || o.kingExposed) });
     }
-    return { used: false, blocked: null };
-  };
-  const common = s.cards.filter((c) => c.owner === 'both');
-  const own = s.cards.filter((c) => c.owner === traySide);
-
-  // 案内文
-  const hint = (() => {
-    if (s.phase === 'over') return '対局は終わりました';
-    if (me === null) return host.status() ?? `${host.names[currentSide(s)]}（${SIDE_NAME[currentSide(s)]}）の番です`;
-    if (sel.tech !== null && selectorCands.length === 0) {
-      const st = techState(sel.tech);
-      return st.used ? `${techName(sel.tech)}はこのラウンド使用済み` : `${techName(sel.tech)}は今は使えない：${st.blocked ?? '対象がない'}`;
-    }
-    if (sel.die && selectorCands.length === 0) return 'このダイスで動かせる手がありません';
-    if (sel.taps.length === 0) {
-      if (sel.tech !== null) return `${techName(sel.tech)}：光っている駒を選んでください`;
-      if (sel.die) return '動かす駒（または技の札）を選んでください';
-      return 'ダイス・駒・技の札のどれから選んでもかまいません';
-    }
-    if (complete.length > 0) return '';
-    const kinds = new Set(marks.flatMap((m) => m.kinds));
-    if (live2.length === 0) return '選び直してください';
-    if (sel.taps.length === 2 && live2.every((c) => c.action.kind === 'tech' && c.action.tech === 12)) {
-      return '隊列：後に選んだ駒の行き先を選んでください（2体が同じ向きに1マス動きます）';
-    }
-    const dest = kinds.has('move') || kinds.has('step') || kinds.has('tech') || kinds.has('sanct');
-    if (kinds.has('attack') && !dest && !kinds.has('partner')) return '攻撃する相手を選んでください';
-    if (kinds.has('partner') && dest) return '行き先か、一緒に動かす・入れ替える味方を選んでください';
-    if (kinds.has('partner')) return '一緒に動かす・入れ替える駒を選んでください';
-    if (kinds.has('attack')) return '行き先か、攻撃する相手を選んでください';
-    return '行き先を選んでください';
-  })();
-
-  const lastMove = lastMoveOf(host.timeline);
-  const clock = host.clock();
-  const rematch = host.rematch();
-  const over = s.phase === 'over' && !props.hideResult;
-
-  if (replayAt !== null) {
-    return (
-      <ReplayView
-        timeline={host.timeline}
-        index={replayAt}
-        names={host.names}
-        view={view}
-        settings={settings}
-        onClose={() => setReplayAt(null)}
-      />
+  }
+  let reach: Set<Sq> | null = null;
+  if (probe && probe.k !== 'stone' && s.phase === 'play') {
+    const side = probe.k === 'slot' ? probe.side : ((probe.piece < 5 ? 0 : 1) as Side);
+    reach = new Set(
+      baseMoves(s, side)
+        .filter((a) => (probe.k === 'slot' ? a.slot === probe.slot : a.piece === probe.piece))
+        .map((a) => a.to),
     );
   }
 
-  const myKing = kingOf(s, traySide);
+  const msg = message();
+  function message(): Message {
+    const give = { label: 'やめる', run: () => setPick(cancel(p)) };
+    if (stage.k === 'take') {
+      const t = TECHS[stage.stone.tech];
+      return {
+        tone: 'good',
+        title: `「${t.name}」を覚える`,
+        body: '手放す技を、下の3枚から選ぶ',
+        tech: t.id,
+        buttons: coach ? undefined : [{ label: '覚えない', testId: 'skip-stone', run: () => run(skipStone(ctx, p)) }, give],
+      };
+    }
+    if (stage.k === 'tech') return { tone: 'plain', title: 'どの技で動かす？', body: '使った技のダイスが振り直されます', buttons: [give] };
+    if (stage.k === 'confirm') {
+      const o = outlook(s, stage.action);
+      const go = { label: '指す', primary: true, testId: 'confirm', run: () => run(confirm(ctx, p)) };
+      if (o.losesToThrone && !o.wins) return { tone: 'warn', title: 'このままだと負けます', body: '相手の王が玉座を守りきります', buttons: [give, go] };
+      if (o.kingExposed && !o.wins) return { tone: 'warn', title: '王が取られます', body: 'この手のあと、相手は王を取れます', buttons: [give, go] };
+      return { tone: 'plain', title: 'ここでよい？', body: '同じマスをもう一度押しても決まります', buttons: [give, go] };
+    }
+    if (coach) return { tone: coach.next ? 'good' : 'plain', title: coach.title, body: coach.text, buttons: coach.next ? [{ label: coach.next.label, primary: true, testId: 'coach-next', run: coach.next.go }] : undefined };
+    if (probe) return probeMessage(probe);
+    if (s.phase === 'over') return { tone: 'plain', title: '対局は終わりました', buttons: [{ label: '結果を見る', primary: true, run: () => setShowResult(true) }] };
+    const status = host.status();
+    if (!mine) {
+      const chasing = last && move ? captures(s, move.side).has(kingOf(s.turn)) : false;
+      const told = tellMove(last);
+      return { tone: 'plain', title: status ?? `${host.names[s.turn]}の番です`, body: move && me !== null && move.side === me && told ? `${told}${chasing ? '。王を狙っています' : ''}` : undefined };
+    }
+    if (stage.k === 'to') {
+      const risky = [...dests.values()].some((d) => d.risky);
+      const t = p.slot !== null ? TECHS[s.hands[s.turn].techs[p.slot]] : null;
+      return { tone: 'plain', title: '行き先を押す', body: t ? `「${t.name}」${t.short}` : risky ? '「！」は次に取られるマスです' : '文字は、そこへ行く技です', tech: t?.id, buttons: [give] };
+    }
+    if (status) return { tone: 'warn', title: status };
+    if (alarm?.foeOnThrone) return { tone: 'warn', title: '相手の王が玉座に！', body: 'この番で取らないと負けです' };
+    if (alarm?.kingInDanger) return { tone: 'warn', title: 'あなたの王が狙われています', body: '逃げるか、狙っている駒を取る' };
+    if (p.slot !== null) {
+      const t = TECHS[s.hands[s.turn].techs[p.slot]];
+      return { tone: 'plain', title: `「${t.name}」${t.short}`, body: '動かす駒を押す', tech: t.id };
+    }
+    if (s.ply === 0) return { tone: 'plain', title: '光っている駒を押す', body: '先手の最初の1手は「歩」だけ' };
+    const told = move && move.side !== s.turn ? tellMove(last) : null;
+    if (told && s.ply > 2) return { tone: 'plain', title: `${host.names[move!.side]}：${told}`, body: alarm?.threatened.size && settings.threats ? '「！」の駒が狙われています' : `${me === null ? `${host.names[s.turn]}の` : 'あなたの'}番です` };
+    return { tone: 'plain', title: '光っている駒を押す', body: '使える技と行き先が、盤に出ます' };
+  }
+  function probeMessage(x: Probe): Message {
+    if (x.k === 'piece') {
+      const side = (x.piece < 5 ? 0 : 1) as Side;
+      const who = host.names[side];
+      return { tone: 'plain', title: `${who}の${x.piece % 5 === 0 ? '王' : '兵'}`, body: s.phase !== 'play' ? undefined : side === s.turn ? '今、行けるマスを表示しています' : '次の番に行けるマスを表示しています' };
+    }
+    const t = TECHS[x.k === 'stone' ? stoneAt(s, x.sq)!.tech : s.hands[x.side].techs[x.slot]];
+    const head = `「${t.name}」${t.short}`;
+    if (x.k === 'stone') return { tone: 'plain', title: `技石${head}`, body: t.tip, tech: t.id };
+    return { tone: 'plain', title: head, body: s.hands[x.side].dice.includes(x.slot) ? t.tip : '今はダイスが乗っていないので使えない', tech: t.id };
+  }
+
+  const undo = mine && !coach ? (host.undo?.() ?? null) : null;
+  const ask = stage.k === 'take' ? new Set<Slot>([0, 1, 2]) : stage.k === 'tech' ? new Set(stage.options.map((a) => a.slot)) : undefined;
+  const moved = move && last ? move : null;
+  const banner = s.phase === 'over' ? '終局' : me !== null ? (s.turn === me ? 'あなたの番' : '相手の番') : `${host.names[s.turn]}の番`;
+
+  if (replayAt !== null) return <ReplayView timeline={tl} index={replayAt} names={host.names} view={view} onClose={() => setReplayAt(null)} />;
 
   return (
-    <div class={`game${settings.reduceMotion ? ' reduce-motion' : ''}${host.kind === 'lesson' || host.kind === 'practice' ? ' lesson-mode' : ''}`}>
-      <div class="game-head">
-        <button type="button" class="icon-btn" aria-label="メニュー" onClick={() => setSheet('menu')}>
-          ☰
-        </button>
-        <div class="title">{props.title}</div>
-        <span class="chip" aria-label={`第${s.round}ラウンド、${Math.min(s.turn + 1, 8)}手目`}>
-          R{s.round}・{Math.min(s.turn + 1, 8)}/8
-        </span>
-        {s.phase === 'play' && (
-          <span class={`turn-banner ${me !== null ? 'me' : 'them'}`} aria-live="polite">
-            {me !== null ? (host.kind === 'hotseat' ? `${SIDE_NAME[me]}の番` : 'あなたの番') : `${SIDE_NAME[currentSide(s)]}の番`}
-          </span>
-        )}
-        {s.phase !== 'over' && (
-          <button type="button" class="zone-btn" aria-pressed={zoneOn} aria-label="相手の攻撃範囲を表示" title={threat?.text} onClick={() => setZoneOn((x) => !x)}>
-            範囲
+    <div class={`game${coach ? ' lesson' : ''}`} data-ply={s.ply} data-turn={s.turn}>
+      <header class="game-head">
+        {coach ? (
+          <button type="button" class="icon-btn" aria-label="遊び方をやめる" onClick={coach.quit}>
+            ✕
+          </button>
+        ) : (
+          <button type="button" class="icon-btn" aria-label="メニュー" onClick={() => setSheet('menu')}>
+            ☰
           </button>
         )}
-        <button type="button" class="icon-btn" aria-label="対局ログ" onClick={() => setSheet('log')}>
-          ≡
-        </button>
-      </div>
-
-      <div class="game-main">
-        <div class="side-col top-col">
-          <OpponentBar
-            s={s}
-            side={topSide}
-            name={host.names[topSide]}
-            active={s.phase === 'play' && currentSide(s) === topSide}
-            clock={clock}
-            status={me === null && s.phase === 'play' ? host.status() : null}
-          />
-          {props.goal && <div class="lesson-goal">{props.goal}</div>}
-        </div>
-
-        <div class="board-area">
-          <Board
-            state={s}
-            viewSide={view}
-            marks={marks}
-            tapped={sel.taps}
-            preview={preview}
-            lastMove={preview ? null : lastMove}
-            threat={threat}
-            showZone={zoneOn}
-            kanji={settings.kanji}
-            coords={settings.coords}
-            interactive={me !== null}
-            onTap={tap}
-            focus={props.focus}
-            hitIds={hitIds}
-            shake={shake}
-          />
-          {banner && (
-            <div class="banner" key={banner.key} onAnimationEnd={() => setBanner(null)}>
-              {banner.text}
-            </div>
-          )}
-        </div>
-
-        <div class="side-col bottom-col">
-          <section class={`pbar me${s.phase === 'play' && currentSide(s) === traySide ? ' active' : ''}`} aria-label={`${host.names[traySide]}（${SIDE_NAME[traySide]}）の手持ち`}>
-            <div class="dice-tray">
-              {ps.dice.map((d) => (
-                <DieButton
-                  key={d.id}
-                  die={d}
-                  selected={sel.die === d.id || (!!finalAction && finalAction.die === d.id)}
-                  flipped={!d.used && ((sel.die === d.id && sel.flip === 'on') || (!!finalAction && finalAction.die === d.id && finalAction.flip))}
-                  disabled={me === null}
-                  dim={me !== null && !cands.some((c) => c.action.die === d.id)}
-                  onClick={() => pickDie(d.id)}
-                />
+        {coach ? (
+          <h1 class="turn-banner">
+            遊び方
+            <span class="steps" role="img" aria-label={`${coach.total}つのうち${coach.step}つ目`}>
+              {Array.from({ length: coach.total }, (_, i) => (
+                <i key={i} class={i + 1 < coach.step ? 'done' : i + 1 === coach.step ? 'on' : ''} />
               ))}
-              <button
-                type="button"
-                class="flip-btn"
-                aria-pressed={sel.flip === 'on'}
-                disabled={me === null || ps.flipUsed}
-                onClick={toggleFlip}
-                title="ラウンドに1回、ダイスを裏の目（7−目）にできる"
-              >
-                {ps.flipUsed ? '反転 済' : sel.flip === 'on' ? '反転する' : '反転'}
-              </button>
-              <span class="tray-end">
-                <KingHp hp={myKing.hp} />
-                {clock && <ClockFace clock={clock} side={traySide} />}
-              </span>
-            </div>
-            <div class="hand-label">
-              <span class="pname" style={{ fontSize: '0.72rem' }}>
-                <SideMark side={traySide} />
-                <span class="who">{host.names[traySide]}</span>
-                <span class="nowrap">（{SIDE_NAME[traySide]}）の札</span>
-              </span>
-              <span class="nowrap">覚えた技 {ps.records.filter(Boolean).length}/{ps.records.length}</span>
-            </div>
-            <div class="hand">
-              {common.map((c) => {
-                const st = techState(c.tech);
-                return (
-                  <TechCard
-                    key={c.id}
-                    tech={c.tech}
-                    kind="common"
-                    side={traySide}
-                    used={st.used}
-                    blocked={st.blocked}
-                    selected={sel.tech === c.tech}
-                    disabled={me === null}
-                    onClick={() => pickTech(c.tech)}
-                  />
-                );
-              })}
-              {own.map((c) => {
-                const st = techState(c.tech);
-                return (
-                  <TechCard
-                    key={c.id}
-                    tech={c.tech}
-                    kind="own"
-                    side={traySide}
-                    used={st.used}
-                    blocked={st.blocked}
-                    selected={sel.tech === c.tech}
-                    disabled={me === null}
-                    onClick={() => pickTech(c.tech)}
-                  />
-                );
-              })}
-              {ps.records.map((t, i) => {
-                const st = t ? techState(t) : { used: false, blocked: null };
-                return (
-                  <TechCard
-                    key={`r${i}-${t ?? 'x'}`}
-                    tech={t}
-                    kind="record"
-                    side={traySide}
-                    slot={i}
-                    used={st.used}
-                    blocked={st.blocked}
-                    selected={t !== null && sel.tech === t}
-                    learned={learned === i}
-                    disabled={me === null}
-                    onClick={() => t && pickTech(t)}
-                  />
-                );
-              })}
-            </div>
-          </section>
+            </span>
+          </h1>
+        ) : (
+          <h1 class={`turn-banner${turn !== null ? ' me' : ''}`} data-testid="turn">
+            {banner}
+          </h1>
+        )}
+        {!coach && <span class="chip">{s.ply + (s.phase === 'over' ? 0 : 1)}手目</span>}
+        {!coach && (
+          <button type="button" class="icon-btn" aria-label="ルール" onClick={() => setSheet('rules')}>
+            ？
+          </button>
+        )}
+      </header>
 
-          {props.idleBar && me === null ? (
-            <section class="actionbar lesson-bar" aria-live="polite">
-              {props.idleBar}
-            </section>
-          ) : (
-          <ActionBar
-            s={s}
-            me={me}
-            hint={hint}
-            sel={sel}
-            setSel={setSel}
-            effects={effects.map((e) => ({ effect: e.effect, label: effectLabel(s, me, e.sample) }))}
-            effect={effect?.effect ?? null}
-            pays={payOptions}
-            payKey={chosenPayKey}
-            variants={variants}
-            finalAction={finalAction}
-            preview={preview}
-            onConfirm={confirm}
-            threatText={threat?.level && host.kind !== 'lesson' ? threat.text : ''}
-          />
-          )}
-        </div>
+      <div class="foe-area">
+        <PlayerBar state={s} side={foe} name={host.names[foe]} active={s.phase === 'play' && s.turn === foe} clock={host.clock()} testId="foe">
+          <MiniHand hand={s.hands[foe]} who={host.names[foe]} fresh={moved?.side === foe ? moved.fresh : undefined} stamp={s.version} selected={probe?.k === 'slot' && probe.side === foe ? probe.slot : null} spot={coach?.foeHand} onSlot={coach ? undefined : onFoeSlot} />
+        </PlayerBar>
       </div>
 
-      <div class="sr-only" aria-live="polite">
-        {live}
-      </div>
-
-      {sheet === 'log' && (
-        <LogSheet
-          timeline={host.timeline}
-          names={host.names}
-          onClose={() => setSheet('none')}
-          onReplay={(i) => {
-            setSheet('none');
-            setReplayAt(i);
-          }}
+      <div class="board-area">
+        <Board
+          state={s}
+          view={view}
+          last={move}
+          fallen={move?.fallen ?? null}
+          movable={mine && (p.piece === null || p.to === null) ? movable(ctx, p) : undefined}
+          selected={mine ? p.piece : null}
+          dests={dests}
+          chosen={p.to}
+          threatened={warn ? alarm?.threatened : undefined}
+          reach={reach}
+          probe={probe?.k === 'stone' ? probe.sq : probe?.k === 'piece' ? s.sq[probe.piece] : null}
+          spot={coach && !coach.next && p.piece === null ? coach.spot : undefined}
+          coords={settings.coords}
+          label={props.title}
+          onTap={onSquare}
         />
-      )}
-      {sheet === 'menu' && (
-        <div class="sheet-backdrop" onClick={() => setSheet('none')}>
-          <div class="sheet" role="dialog" aria-label="メニュー" onClick={(e) => e.stopPropagation()}>
-            <h3>メニュー</h3>
-            <div class="menu">
-              <button type="button" class="btn" onClick={() => setSheet('log')}>
-                対局ログ
-              </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={host.timeline.length === 0}
-                onClick={() => {
-                  setSheet('none');
-                  setReplayAt(Math.max(0, host.timeline.length - 6));
-                }}
-              >
-                直近の手を再生
-              </button>
-              {props.onOpenSettings && (
-                <button type="button" class="btn" onClick={props.onOpenSettings}>
-                  設定（音・表示）
-                </button>
-              )}
-              {s.phase === 'play' && host.kind !== 'lesson' && host.kind !== 'practice' && (
-                <button type="button" class="btn" onClick={() => setSheet('resign')}>
-                  投了する
-                </button>
-              )}
-              <button type="button" class="btn" onClick={props.onExit}>
-                {host.kind === 'hotseat' || host.kind === 'cpu'
-                  ? '中断してタイトルへ（続きから再開できます）'
-                  : host.kind === 'lesson' || host.kind === 'practice'
-                    ? '遊び方の一覧へ'
-                    : host.kind === 'online'
-                      ? 'タイトルへ（ルームには戻れます・時計は進みます）'
-                      : 'タイトルへ'}
-              </button>
-              {props.onLeave && (
-                <button type="button" class="btn btn-ghost" onClick={() => setSheet('leave')}>
-                  ルームを出る
-                </button>
-              )}
-              <button type="button" class="btn btn-ghost" onClick={() => setSheet('none')}>
-                閉じる
-              </button>
-            </div>
+      </div>
+
+      <div class="me-area">
+        <section class={`message ${msg.tone}${coach ? ' coach' : ''}`} aria-live="polite" data-testid="message">
+          {msg.tech && <MoveDiagram tech={msg.tech} />}
+          <div class="msg-text">
+            <b>{msg.title}</b>
+            {msg.body && <span>{msg.body}</span>}
           </div>
-        </div>
-      )}
-      {sheet === 'resign' && (
-        <div class="sheet-backdrop" onClick={() => setSheet('none')}>
-          <div class="sheet" role="alertdialog" aria-label="投了の確認" onClick={(e) => e.stopPropagation()}>
-            <h3>投了しますか？</h3>
-            <p class="muted">投了すると、この対局は負けになります。</p>
-            <div class="menu-row">
-              <button type="button" class="btn" onClick={() => setSheet('none')}>
-                続ける
-              </button>
-              <button
-                type="button"
-                class="btn btn-gold"
-                onClick={() => {
-                  setSheet('none');
-                  const side = host.mySide() ?? (s.phase === 'play' ? currentSide(s) : 0);
-                  host.resign(side);
-                }}
-              >
+          {msg.buttons && (
+            <div class="msg-buttons">
+              {msg.buttons.map((b) => (
+                <button key={b.label} type="button" class={`btn btn-small${b.primary ? ' btn-gold' : ''}`} data-testid={b.testId} onClick={b.run}>
+                  {b.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+        <PlayerBar state={s} side={own} name={host.names[own]} active={s.phase === 'play' && s.turn === own} clock={host.clock()} testId="me">
+          {host.undo && !coach && (
+            <button type="button" class="btn btn-small undo" disabled={!undo} onClick={() => undo?.()} data-testid="undo">
+              待った
+            </button>
+          )}
+        </PlayerBar>
+        <MyHand
+          who={host.names[own]}
+          hand={s.hands[own]}
+          fresh={moved?.side === own ? moved.fresh : undefined}
+          stamp={s.version}
+          selected={probe?.k === 'slot' && probe.side === own ? probe.slot : mine ? p.slot : null}
+          ask={ask}
+          learned={moved?.side === own ? (moved.learned?.slot ?? null) : null}
+          spot={coach && !coach.next && stage.k === 'idle' ? (coach.slot ?? null) : null}
+          onSlot={onMySlot}
+        />
+      </div>
+
+      {sheet === 'menu' && (
+        <Sheet title={props.title} onClose={() => setSheet(null)}>
+          <div class="menu">
+            <button type="button" class="btn btn-primary" onClick={() => setSheet(null)}>
+              対局に戻る
+            </button>
+            <button type="button" class="btn" onClick={() => setSheet('rules')}>
+              ルールと技の一覧
+            </button>
+            <button type="button" class="btn" onClick={() => setSheet('log')}>
+              対局の記録
+            </button>
+            <button type="button" class="btn" onClick={props.onOpenSettings}>
+              設定
+            </button>
+            <button type="button" class="btn" onClick={props.onExit}>
+              {s.phase === 'over' ? 'タイトルへ' : host.kind === 'online' ? 'タイトルへ（あとで戻れます）' : '中断してタイトルへ（続きから再開できます）'}
+            </button>
+            {s.phase === 'play' && (me === null ? turn !== null : true) && (
+              <button type="button" class="btn btn-ghost" onClick={() => setSheet('resign')}>
                 投了する
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {sheet === 'leave' && props.onLeave && (
-        <div class="sheet-backdrop" onClick={() => setSheet('none')}>
-          <div class="sheet" role="alertdialog" aria-label="ルームを出る確認" onClick={(e) => e.stopPropagation()}>
-            <h3>ルームを出ますか？</h3>
-            <p class="muted">{s.phase === 'play' ? '対局中に出ると投了になり、ルームは閉じます。' : 'ルームは閉じ、再戦はできなくなります。'}</p>
-            <div class="menu-row">
-              <button type="button" class="btn" onClick={() => setSheet('none')}>
-                やめる
+            )}
+            {props.onLeave && (
+              <button type="button" class="btn btn-ghost" onClick={() => setSheet('leave')}>
+                ルームを出る
               </button>
-              <button
-                type="button"
-                class="btn btn-gold"
-                onClick={() => {
-                  setSheet('none');
-                  props.onLeave?.();
-                  props.onExit();
-                }}
-              >
-                出る
-              </button>
-            </div>
+            )}
           </div>
-        </div>
+        </Sheet>
       )}
-      {over && !resultHidden && (
-        <ResultView
-          host={host}
-          onReplay={(i) => setReplayAt(i)}
-          onHide={() => setResultHidden(true)}
-          onExit={props.onExit}
-          onLeave={props.onLeave ? () => setSheet('leave') : undefined}
-          rematch={rematch}
-        />
+      {sheet === 'rules' && (
+        <Sheet title="ルール" onClose={() => setSheet(null)}>
+          <Rules />
+        </Sheet>
       )}
-      {over && resultHidden && (
-        <button type="button" class="btn btn-gold" style={{ position: 'fixed', right: '12px', bottom: 'calc(12px + var(--safe-bottom))', zIndex: 30 }} onClick={() => setResultHidden(false)}>
-          結果を表示
-        </button>
-      )}
-    </div>
-  );
-}
-
-function effectLabel(s: GameState, me: Side | null, a: Action): string {
-  if (me === null) return '';
-  const base = effectText(s, me, a);
-  switch (a.kind) {
-    case 'move':
-      return `移動：${base}`;
-    case 'step':
-      return `一歩：${base}`;
-    case 'attack':
-      return `攻撃：${base}`;
-    case 'sanct':
-      return `聖域攻撃`;
-    case 'tech':
-      return `${techName(a.tech!)}：${base}`;
-  }
-}
-
-function ActionBar(props: {
-  s: GameState;
-  me: Side | null;
-  hint: string;
-  sel: Selection;
-  setSel: (f: (x: Selection) => Selection) => void;
-  effects: { effect: string; label: string }[];
-  effect: string | null;
-  pays: Action[];
-  payKey: string | null;
-  variants: Action[];
-  finalAction: Action | null;
-  preview: ReturnType<typeof previewAction> | null;
-  onConfirm(): void;
-  threatText: string;
-}) {
-  const { s, me, finalAction: a, preview } = props;
-  const reset = () => props.setSel(() => EMPTY_SELECTION);
-  if (me === null || !a || !preview) {
-    const selecting = props.sel.die || props.sel.tech !== null || props.sel.taps.length > 0 || props.sel.flip === 'on';
-    return (
-      <section class="actionbar" aria-label="行動">
-        <div class="hint" aria-live="polite">
-          {props.hint}
-        </div>
-        {props.threatText && me !== null && <div class="detail">{props.threatText}</div>}
-        {selecting && (
-          <div class="row">
-            <button type="button" class="btn btn-small btn-ghost" onClick={reset}>
-              選択を解除
+      {sheet === 'log' && <LogSheet timeline={tl} names={host.names} onClose={() => setSheet(null)} onReplay={(i) => (setSheet(null), setReplayAt(i))} />}
+      {(sheet === 'resign' || sheet === 'leave') && (
+        <Sheet title={sheet === 'resign' ? '投了しますか？' : 'ルームを出ますか？'} onClose={() => setSheet(null)}>
+          <p>{sheet === 'resign' ? `この対局は${me === null ? `${host.names[s.turn]}の` : 'あなたの'}負けになります。` : s.phase === 'play' ? '対局中なので、あなたの負けになります。ルームは閉じます。' : 'ルームは閉じ、再戦はできなくなります。'}</p>
+          <div class="two">
+            <button type="button" class="btn" onClick={() => setSheet(null)}>
+              やめる
             </button>
-          </div>
-        )}
-      </section>
-    );
-  }
-  const ps = s.players[me];
-  const die = ps.dice.find((d) => d.id === a.die)!;
-  const rec = recordText(s, me, a);
-  const full = props.variants.length > 1;
-  const details: string[] = [];
-  details.push(a.flip ? `${die.face}を反転して${7 - die.face}で使う` : `${die.face}を使う`);
-  if (rec) details.push(rec);
-  if (preview.sameKindSwap) details.push('同じ兵種どうしなので盤の見た目は変わらない');
-  for (const r of preview.removed) {
-    const p = s.pieces.find((x) => x.id === r)!;
-    details.push(`${SIDE_NAME[p.side]}の${{ K: '王', G: '衛士', A: '弓兵', M: '術師' }[p.kind]}を撃破`);
-  }
-  for (const d of preview.damaged) {
-    const p = s.pieces.find((x) => x.id === d.id)!;
-    if (p.kind === 'K') details.push(`王のHP ${p.hp}→${d.hp}`);
-  }
-  if (preview.mySanct[0] !== preview.mySanct[1]) details.push(preview.mySanct[1] ? 'D4から聖域攻撃できるようになる' : '自分の聖域攻撃の形がくずれる');
-  if (preview.theirSanct[0] !== preview.theirSanct[1]) details.push(preview.theirSanct[1] ? '相手が聖域攻撃できるようになる' : '相手の聖域攻撃を封じる');
-  const win = preview.winner === me;
-  const hint = props.pays.length > 1 || a.flip ? payHint(s, me, a) : '';
-  return (
-    <section class="actionbar" aria-label="行動の予告と確定">
-      {props.effects.length > 1 && (
-        <div class="row" role="radiogroup" aria-label="効果を選ぶ">
-          {props.effects.map((e) => (
             <button
               type="button"
-              key={e.effect}
-              class="opt"
-              role="radio"
-              aria-checked={e.effect === props.effect}
-              aria-pressed={e.effect === props.effect}
-              onClick={() => props.setSel((x) => ({ ...x, effect: e.effect, pay: null, record: null }))}
+              class="btn btn-danger"
+              data-testid="sure"
+              onClick={() => {
+                setSheet(null);
+                if (sheet === 'resign') host.resign(me ?? s.turn);
+                else {
+                  props.onLeave?.();
+                  props.onExit();
+                }
+              }}
             >
-              {e.label}
+              {sheet === 'resign' ? '投了する' : '出る'}
             </button>
-          ))}
-        </div>
+          </div>
+        </Sheet>
       )}
-      <div class="summary">{win ? `この手で勝利：${effectLabel(s, me, a)}` : effectLabel(s, me, a)}</div>
-      <div class="detail">
-        {details.map((d, i) => (
-          <span key={i}>{d}</span>
-        ))}
-      </div>
-      {props.pays.length > 1 && (
-        <div class="row" role="radiogroup" aria-label="払うダイス">
-          {props.pays.map((p) => {
-            const d = ps.dice.find((x) => x.id === p.die)!;
-            const k = payKey(p);
-            return (
-              <button
-                type="button"
-                key={k}
-                class="opt"
-                role="radio"
-                aria-checked={k === props.payKey}
-                aria-pressed={k === props.payKey}
-                onClick={() => props.setSel((x) => ({ ...x, pay: k, record: null }))}
-              >
-                {p.flip ? `${d.face}→${7 - d.face}（反転）` : `${d.face}`}
-              </button>
-            );
-          })}
-        </div>
-      )}
-      {hint && <div class="detail warn">{hint}</div>}
-      {full && (
-        <div class="rec-opts" role="radiogroup" aria-label="記録の選択（記録は2枠まで）">
-          {props.variants
-            .slice()
-            // 「1枠目と入れ替える」「2枠目と入れ替える」「今回は使うだけ」の順（既定は今回だけ）
-            .sort((x, y) => ((x.record ?? -1) < 0 ? 9 : x.record!) - ((y.record ?? -1) < 0 ? 9 : y.record!))
-            .map((v) => {
-              const r = v.record ?? -1;
-              const label = r < 0 ? '今回は使うだけ' : `${r + 1}枠目（${techName(ps.records[r]!)}）と入れ替える`;
-              return (
-                <button
-                  type="button"
-                  key={r}
-                  class="opt"
-                  role="radio"
-                  aria-label={label}
-                  aria-checked={a.record === r}
-                  aria-pressed={a.record === r}
-                  onClick={() => props.setSel((x) => ({ ...x, record: r }))}
-                >
-                  {r < 0 ? (
-                    '今回は使うだけ'
-                  ) : (
-                    <>
-                      {r + 1}枠目（{techName(ps.records[r]!)}）と<wbr />
-                      入れ替える
-                    </>
-                  )}
-                </button>
-              );
-            })}
-        </div>
-      )}
-      <div class="buttons">
-        <button type="button" class="btn btn-small btn-ghost" onClick={reset}>
-          取り消す
-        </button>
-        <span />
-        <button type="button" class={`btn ${win ? 'btn-gold' : 'btn-primary'}`} onClick={props.onConfirm} data-testid="confirm">
-          {win ? '確定して勝利' : '確定する'}
-        </button>
-      </div>
-    </section>
+      {over && showResult && <ResultView host={host} series={props.series} onReplay={() => setReplayAt(0)} onBoard={() => setShowResult(false)} onExit={props.onExit} />}
+    </div>
   );
 }

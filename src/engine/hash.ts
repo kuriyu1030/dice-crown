@@ -1,38 +1,17 @@
+/** 局面の指紋。再生した結果が同じかを確かめるために使う。 */
 import type { GameState } from './types.ts';
 
-/** 局面の正規文字列（キー順に依存しない）。 */
 export function canonical(s: GameState): string {
-  const parts: string[] = [
-    s.rules,
-    s.matchId,
-    `v${s.version}`,
-    `r${s.round}`,
-    `t${s.turn}`,
-    s.phase,
-    `p${s.ply}`,
-    `cfg${s.config.slots}/${s.config.firstDice?.join('') ?? 'rand'}/${s.config.dealMode}/${s.config.maxRounds}`,
-  ];
-  for (const p of s.pieces) parts.push(`${p.id}@${p.sq}:${p.hp}`);
-  for (const side of [0, 1] as const) {
-    const ps = s.players[side];
-    parts.push(
-      `P${side}|f${ps.flipUsed ? 1 : 0}|rec${ps.records.map((t) => t ?? '-').join(',')}|used${ps.usedTechs.join(',')}|` +
-        ps.dice
-          .map((d) => `${d.id}=${d.face}${d.used ? `u${d.usedAs ?? ''}${d.flipped ? 'F' : ''}${d.forfeited ? 'X' : ''}` : ''}`)
-          .join(','),
-    );
-  }
-  parts.push('cards' + s.cards.map((c) => `${c.id}:${c.tech}:${c.owner}`).join(','));
-  if (s.result) {
-    const r = s.result;
-    parts.push(
-      `res${r.winner ?? 'draw'}:${r.reason}:${r.by ?? ''}:${r.judgeBy ?? ''}:${r.judgeAt ?? ''}:${r.kingHp.join('/')}:${r.generals.join('/')}:${r.atPly}:${r.round}`,
-    );
-  }
-  return parts.join(';');
+  const hands = s.hands.map((h) => `${h.techs.join('')}/${h.dice.join('')}`).join('|');
+  const stones = s.stones
+    .map((x) => `${x.sq}:${x.tech}`)
+    .sort()
+    .join(',');
+  const r = s.result ? `${s.result.winner ?? 'draw'}:${s.result.reason}:${s.result.ply}` : '-';
+  return [s.rules, s.matchId, s.version, s.phase, s.ply, s.turn, s.sq.join(','), hands, stones, r].join(';');
 }
 
-/** cyrb53（53bit）を16進で返す。 */
+/** cyrb53（53bit）を16進で返す */
 export function stateHash(s: GameState): string {
   const str = canonical(s);
   let h1 = 0xdeadbeef;

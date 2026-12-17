@@ -1,182 +1,185 @@
 /**
- * CPU（端末内で動く。外部APIは使わない）。
- * - 入門: 1手読み。相手の反撃を考えず、ゆらぎも大きい。
- * - 標準: 1手読み＋相手の次の攻撃（残りダイスと反転できる3から）の見積もり。
- * - 上級: 相手の応手まで読む2手読み。ラウンドをまたぐときは、公開情報から一様に配札を作って平均する。
- * 受け取るのは公開状態だけ。山の順番・未来の出目は知らない。
+ * CPU。見えている情報（盤・両者の技とダイス・技石）だけで考える。
+ * 乱数の状態や、次に出る目・石は渡されないし、使わない。
  */
-import {
-  applyDeal,
-  applyLegal,
-  currentSide,
-  legalActions,
-  type Action,
-  type DealEvent,
-  type GameState,
-  type Rng,
-  type Side,
-} from '../engine/index.ts';
-import { sampleNextDeal } from './deck.ts';
-import { NEUTRAL, STYLES, WIN, evaluate, type Style } from './evaluate.ts';
+import { THRONE } from '../engine/board.ts';
+import { KINDS } from '../engine/moves.ts';
+import { randInt, type Rng } from '../engine/rng.ts';
+import { findLegal, legalActions } from '../engine/game.ts';
+import type { Action, GameState, Slot } from '../engine/types.ts';
+import { Position, WIN, evaluate, plyCode, plySlot, plyTake, type Ply } from './position.ts';
 
-/** CPUの考え方の版（自動対戦の記録に残し、変わったら打ち直しの一致を求めない） */
-export const CPU_VERSION = '1.1.0';
-
+export const CPU_VERSION = '3.1.0';
 export type CpuLevel = 'beginner' | 'standard' | 'advanced';
-export const CPU_LEVEL_NAME: Record<CpuLevel, string> = { beginner: '入門', standard: '標準', advanced: '上級' };
-/** 自動対戦だけで使う性格つきCPU（標準の読みで、評価の重みだけが違う）。対戦メニューには出さない。 */
-export type CpuStyle = keyof typeof STYLES;
-export type CpuKind = CpuLevel | CpuStyle;
-export const CPU_KIND_NAME: Record<CpuKind, string> = { ...CPU_LEVEL_NAME, center: '中央狙い', chase: '王を追う', guard: '守備優先', flat: '技の価値を一律' };
-export const CPU_KINDS = Object.keys(CPU_KIND_NAME) as CpuKind[];
+export const CPU_LEVELS: readonly CpuLevel[] = ['beginner', 'standard', 'advanced'];
+export const CPU_LEVEL_NAME: Readonly<Record<CpuLevel, string>> = { beginner: 'やさしい', standard: 'ふつう', advanced: 'つよい' };
 
 export interface CpuOptions {
   level: CpuLevel;
-  /** 評価の性格（既定は通常の重み） */
-  style?: Style;
   rng: Rng;
-  /** 公開済みの配札（ラウンドをまたぐ見込みに使う） */
-  history?: readonly DealEvent[];
-  /** 上級の思考時間の上限 */
+  /** つよい: 考える時間の上限（ms） */
   timeLimitMs?: number;
-  now?: () => number;
+  /** 読みの深さを固定する（自動対戦の比較用） */
+  depth?: number;
 }
 
-interface Scored {
-  a: Action;
-  after: GameState;
-  v: number;
-}
+const SETTING: Record<CpuLevel, { depth: number; noise: number; slip: number; claim: number }> = {
+  // 自分の手だけを見る。取れる駒は取るが、取り返しは見えていない。ときどき気まぐれに指す
+  beginner: { depth: 1, noise: 45, slip: 0.2, claim: 60 },
+  // 相手の返し手まで読む。ただし少し気まぐれで、ときどき読み落とす
+  standard: { depth: 2, noise: 36, slip: 0.05, claim: 60 },
+  // 時間の許すかぎり先まで読む
+  advanced: { depth: 6, noise: 3, slip: 0, claim: 0 },
+};
 
-function noise(rng: Rng, amp: number): number {
-  return ((rng.u32() / 0x100000000) * 2 - 1) * amp;
-}
+class TimeUp extends Error {}
 
-/** 同じ結果になる行動（同じ目のダイス違いなど）をまとめる */
-function dedupe(s: GameState, side: Side, acts: Action[]): Action[] {
-  const dice = s.players[side].dice;
-  const seen = new Set<string>();
-  const out: Action[] = [];
-  for (const a of acts) {
-    const d = dice.find((x) => x.id === a.die)!;
-    const key = `${d.face}|${a.flip ? 1 : 0}|${a.kind}|${a.tech ?? ''}|${a.piece ?? ''}|${a.piece2 ?? ''}|${a.target ?? ''}|${a.to ?? ''}|${a.dir ?? ''}|${a.record ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(a);
+class Search {
+  nodes = 0;
+  private readonly p: Position;
+  private readonly deadline: number;
+  private readonly history = new Int32Array(1 << 12);
+  private readonly lists: Ply[][] = Array.from({ length: 16 }, () => []);
+
+  /** 手番の側が次に玉座へ入れるときの加点（浅く読む強さだけ） */
+  private readonly claim: number;
+
+  constructor(p: Position, deadline: number, claim: number) {
+    this.claim = claim;
+    this.p = p;
+    this.deadline = deadline;
   }
-  return out;
-}
 
-function scoreAll(s: GameState, side: Side, threats: boolean, style: Style = NEUTRAL): Scored[] {
-  const acts = dedupe(s, side, legalActions(s));
-  return acts.map((a) => {
-    const after = applyLegal(s, side, a);
-    return { a, after, v: evaluate(after, side, { threats, style }) };
-  });
-}
-
-/** CPUの種類から読みの深さと性格を決める */
-export function cpuOptionsFor(kind: CpuKind, rng: Rng): CpuOptions {
-  if (kind === 'beginner' || kind === 'standard' || kind === 'advanced') return { level: kind, rng };
-  return { level: 'standard', style: STYLES[kind], rng };
-}
-
-export function chooseAction(s: GameState, opts: CpuOptions): Action {
-  if (s.phase !== 'play') throw new Error('CPUが行動できる局面ではありません');
-  const side = currentSide(s);
-  switch (opts.level) {
-    case 'beginner':
-      return beginner(s, side, opts.rng);
-    case 'standard':
-      return standard(s, side, opts.rng, opts.style);
-    case 'advanced':
-      return advanced(s, side, opts);
+  /** 取る手・王が玉座に入る手・石を取る手を先に読む */
+  private order(m: Ply): number {
+    const p = this.p;
+    const c = plyCode(m);
+    const hit = p.board[(c >> 4) & 63];
+    let k = this.history[c];
+    if (hit >= 0) k += hit % 5 === 0 ? 1 << 28 : 1 << 22;
+    if (plyTake(m) >= 0) k += 1 << 20;
+    if ((c & 15) % 5 === 0 && ((c >> 4) & 63) === 24) k += 1 << 21;
+    return k;
   }
-}
 
-function beginner(s: GameState, side: Side, rng: Rng): Action {
-  const list = scoreAll(s, side, false);
-  // 王を倒せるなら倒す（入門でも見逃すと不自然なため）
-  const win = list.find((x) => x.after.result?.winner === side);
-  if (win) return win.a;
-  for (const x of list) x.v += noise(rng, 160);
-  list.sort((x, y) => y.v - x.v);
-  if (rng.u32() / 0x100000000 < 0.25) return list[Math.min(list.length - 1, Math.floor((rng.u32() / 0x100000000) * 5))].a;
-  return list[0].a;
-}
-
-function standard(s: GameState, side: Side, rng: Rng, style?: Style): Action {
-  const list = scoreAll(s, side, true, style);
-  let best = list[0];
-  let bestV = -Infinity;
-  for (const x of list) {
-    const v = x.v + noise(rng, 6);
-    if (v > bestV) {
-      bestV = v;
-      best = x;
-    }
+  sorted(list: Ply[]): Ply[] {
+    const keys = new Map<Ply, number>();
+    for (const m of list) keys.set(m, this.order(m));
+    return list.sort((a, b) => keys.get(b)! - keys.get(a)!);
   }
-  return best.a;
-}
 
-/** 相手の最善の応手を仮定した値（alpha 以下が確定したら打ち切る） */
-function minReply(s1: GameState, me: Side, alpha: number): number {
-  const opp = currentSide(s1);
-  let acts = dedupe(s1, opp, legalActions(s1));
-  if (acts.length === 0) return evaluate(s1, me);
-  // 攻撃・聖域攻撃・技を先に調べると打ち切りが早い
-  const rank = (a: Action) => (a.kind === 'attack' || a.kind === 'sanct' ? 0 : a.kind === 'tech' ? 1 : 2);
-  acts = acts.sort((x, y) => rank(x) - rank(y));
-  let min = Infinity;
-  for (const r of acts) {
-    const s2 = applyLegal(s1, opp, r);
-    const v = evaluate(s2, me);
-    if (v < min) {
-      min = v;
-      if (min <= alpha) return min;
-    }
+  /** 読みの終わり。王が玉座にいるときだけは、次の手で決着がつくので確かめる */
+  private leaf(ply: number): number {
+    const p = this.p;
+    const foe = (1 - p.turn) as 0 | 1;
+    if (p.sq[foe * 5] === THRONE) return p.hits(p.turn, THRONE) ? WIN - ply - 1 : ply + 1 - WIN;
+    const v = evaluate(p, p.turn);
+    return this.claim && p.canClaim() ? v + this.claim : v;
   }
-  return min;
-}
 
-function advanced(s: GameState, side: Side, opts: CpuOptions): Action {
-  const now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
-  const deadline = now() + (opts.timeLimitMs ?? 1500);
-  const list = scoreAll(s, side, true);
-  const win = list.find((x) => x.after.result?.winner === side);
-  if (win) return win.a;
-  list.sort((x, y) => y.v - x.v);
-  let best = list[0];
-  let bestV = -Infinity;
-  const samples = 4;
-  for (let i = 0; i < list.length; i++) {
-    const c = list[i];
-    if (i > 0 && now() > deadline) break;
-    // ゆらぎは先に決め、打ち切りの基準にも含める（打ち切った上限値にゆらぎを足して誤って選ばないように）
-    const nz = noise(opts.rng, 2);
-    let v: number;
-    if (c.after.phase === 'over') {
-      v = evaluate(c.after, side);
-    } else if (c.after.phase === 'deal') {
-      // 次のラウンドの出目と札は未定: 一様に作った配札で平均する
-      let sum = 0;
-      for (let k = 0; k < samples; k++) {
-        const deal = sampleNextDeal(c.after, opts.history ?? [], opts.rng);
-        const dealt = applyDeal(c.after, deal);
-        sum += currentSide(dealt) === side ? evaluate(dealt, side) : minReply(dealt, side, -Infinity);
+  run(depth: number, alpha: number, beta: number, ply: number): number {
+    const p = this.p;
+    if (p.winner >= 0) return p.winner === p.turn ? WIN - ply : ply - WIN;
+    if (depth === 0) return this.leaf(ply);
+    if ((++this.nodes & 1023) === 0 && performance.now() > this.deadline) throw new TimeUp();
+    const list = this.lists[ply];
+    list.length = 0;
+    p.moves(list);
+    if (!list.length) return evaluate(p, p.turn);
+    this.sorted(list);
+    // 王を取れるなら、それで決まり
+    if (p.board[(plyCode(list[0]) >> 4) & 63] === (1 - p.turn) * 5) return WIN - ply - 1;
+    let best = -Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      p.play(m);
+      let v: number;
+      try {
+        v = -this.run(depth - 1, -beta, -alpha, ply + 1);
+      } finally {
+        p.back(m);
       }
-      v = sum / samples;
-    } else if (currentSide(c.after) === side) {
-      v = c.v;
-    } else {
-      v = minReply(c.after, side, bestV - nz);
+      if (v > best) best = v;
+      if (best > alpha) alpha = best;
+      if (alpha >= beta) {
+        this.history[plyCode(m)] += depth * depth;
+        break;
+      }
     }
-    v += nz;
-    if (v > bestV) {
-      bestV = v;
-      best = c;
-    }
-    if (bestV >= WIN / 2) break;
+    return best;
   }
-  return best.a;
+}
+
+function toAction(s: GameState, m: Ply): Action {
+  const c = plyCode(m);
+  const a: Action = { slot: plySlot(m) as Slot, kind: KINDS[c >> 10], piece: c & 15, to: (c >> 4) & 63 };
+  if (a.kind !== 'shoot' && s.stones.some((x) => x.sq === a.to)) a.take = plyTake(m) as Slot | -1;
+  return a;
+}
+
+export interface Thought {
+  action: Action;
+  score: number;
+  depth: number;
+  nodes: number;
+}
+
+/** 1手を選ぶ。score は手番の側から見た形勢（1兵 = 100） */
+export function think(s: GameState, opt: CpuOptions): Thought {
+  const set = SETTING[opt.level];
+  const legal = legalActions(s);
+  if (!legal.length) throw new Error('指せる手がありません');
+  if (set.slip > 0 && opt.depth === undefined && randInt(opt.rng, 1000) < set.slip * 1000) {
+    return { action: legal[randInt(opt.rng, legal.length)], score: 0, depth: 0, nodes: 0 };
+  }
+  const p = Position.from(s);
+  const limit = opt.depth === undefined && opt.level === 'advanced' ? (opt.timeLimitMs ?? 900) : Infinity;
+  const search = new Search(p, performance.now() + limit, set.claim);
+  const root: Ply[] = [];
+  p.moves(root);
+  // 同じくらいの手の中で毎回違う手を選ぶための揺らぎ。読みの深さを変えても同じ値を使う
+  const noise = new Map(root.map((m) => [m, ((randInt(opt.rng, 2001) - 1000) / 1000) * set.noise]));
+  const maxDepth = opt.depth ?? set.depth;
+  let best = root[0];
+  let score = -Infinity;
+  let done = 0;
+  let order = search.sorted(root);
+  try {
+    for (let depth = opt.level === 'advanced' && opt.depth === undefined ? 2 : maxDepth; depth <= maxDepth; depth++) {
+      let top = -Infinity;
+      let topMove = order[0];
+      const scored: [Ply, number][] = [];
+      for (const m of order) {
+        const n = noise.get(m)!;
+        p.play(m);
+        let v: number;
+        try {
+          v = -search.run(depth - 1, -Infinity, -(top - n - 1), 1);
+        } finally {
+          p.back(m);
+        }
+        if (Math.abs(v) < WIN / 2) v += n;
+        scored.push([m, v]);
+        if (v > top) {
+          top = v;
+          topMove = m;
+        }
+      }
+      best = topMove;
+      score = top;
+      done = depth;
+      order = scored.sort((a, b) => b[1] - a[1]).map((x) => x[0]);
+      if (Math.abs(top) > WIN / 2) break;
+    }
+  } catch (e) {
+    // 時間が来たら、読み終えた深さまでの答えを使う
+    if (!(e instanceof TimeUp)) throw e;
+  }
+  const action = findLegal(s, toAction(s, best));
+  if (!action) throw new Error('読みと規則が食い違っています');
+  return { action, score, depth: done, nodes: search.nodes };
+}
+
+export function chooseAction(s: GameState, opt: CpuOptions): Action {
+  return think(s, opt).action;
 }

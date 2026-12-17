@@ -1,12 +1,13 @@
 /**
  * 招待ルームの通信（クライアントとサーバーで共有する型と定数）。
  * - 招待に使うのはルームコードだけ。席の秘密（secret）は席を取ったときの応答と、接続直後の hello にだけ載せる。
- * - サーバーが状態を検証し、出目と配札はサーバーの乱数で作る。クライアントは結果を受け取るだけ。
+ * - サーバーが状態を検証し、ダイスと技石はサーバーの乱数で決める。クライアントは結果を受け取るだけ。
  * - 毎秒の通信はしない。時計は「残り時間とその計測時刻」を送り、表示側で減らして見せる。
  */
 import type { Action, GameEvent, Side } from '../engine/index.ts';
 
-export const PROTOCOL_VERSION = 1;
+/** ルール3で手とイベントの形が変わったので 2 */
+export const PROTOCOL_VERSION = 2;
 /** 紛らわしい 0・O・1・I・L を除いた文字 */
 export const ROOM_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 export const ROOM_CODE_LENGTH = 6;
@@ -167,24 +168,17 @@ export function parseClientMsg(text: string): ClientMsg | null {
   }
 }
 
-/** 行動の形だけを確かめる（合法かどうかはエンジンが決める） */
+/** 手の形だけを確かめる（指せるかどうかはエンジンが決める） */
 function isActionShape(x: unknown): boolean {
   if (!x || typeof x !== 'object') return false;
   const a = x as Record<string, unknown>;
-  const okStr = (k: string) => a[k] === undefined || (typeof a[k] === 'string' && (a[k] as string).length <= 16);
-  const okInt = (k: string, lo: number, hi: number) => a[k] === undefined || (Number.isInteger(a[k]) && (a[k] as number) >= lo && (a[k] as number) <= hi);
+  const int = (k: string, lo: number, hi: number) => Number.isInteger(a[k]) && (a[k] as number) >= lo && (a[k] as number) <= hi;
   return (
-    typeof a.die === 'string' &&
-    (a.die as string).length <= 16 &&
-    typeof a.flip === 'boolean' &&
-    ['move', 'step', 'attack', 'sanct', 'tech'].includes(a.kind as string) &&
-    okStr('piece') &&
-    okStr('piece2') &&
-    okStr('target') &&
-    okInt('to', 0, 48) &&
-    okInt('dir', 0, 7) &&
-    okInt('tech', 1, 12) &&
-    okInt('record', -1, 2) &&
-    Object.keys(a).every((k) => ['die', 'flip', 'kind', 'piece', 'piece2', 'target', 'to', 'dir', 'tech', 'record'].includes(k))
+    int('slot', 0, 2) &&
+    (a.kind === 'move' || a.kind === 'shoot') &&
+    int('piece', 0, 9) &&
+    int('to', 0, 48) &&
+    (a.take === undefined || int('take', -1, 2)) &&
+    Object.keys(a).every((k) => ['slot', 'kind', 'piece', 'to', 'take'].includes(k))
   );
 }

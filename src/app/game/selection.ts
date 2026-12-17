@@ -1,263 +1,155 @@
 /**
- * 選択モデル（描画から独立）。
- * 合法手それぞれに「盤をタップする順序（タップ列）」を割り当て、
- * ダイス・技・タップ済みマスで候補を絞り込む。ダイス・駒・技のどれから選んでもよい。
- * 選択中は対局の状態を一切変更しない。
+ * 手を選ぶ流れ（画面から独立した計算）。
+ *   駒を押す → 光ったマスを押す → 指す
+ * 同じマスへ行ける技がいくつかあるときだけ「どの技で」を、技石に入るときだけ「どの技と入れ替える」を聞く。
+ * 先に技を押しておけば、その技で動ける駒と行き先だけに絞られる。
  */
-import {
-  DIRS8,
-  offset,
-  pieceAt,
-  type Action,
-  type GameState,
-  type PieceId,
-  type Side,
-  type Sq,
-  type TechId,
-} from '../../engine/index.ts';
+import { actionKey, baseMoves, outlook, pieceAt, stoneFor, type Action, type GameState, type Outlook, type PieceId, type Slot, type Sq, type Stone } from '../../engine/index.ts';
 
-export type Token = { k: 'p'; id: PieceId } | { k: 's'; sq: Sq };
+export interface Pick {
+  /** 先に選んだ技の枠 */
+  slot: Slot | null;
+  piece: PieceId | null;
+  to: Sq | null;
+  /** 行き先を決めたあとに選んだ技（どの技で動くか） */
+  with: Slot | null;
+  take: Slot | -1 | null;
+}
+export const EMPTY: Pick = { slot: null, piece: null, to: null, with: null, take: null };
 
-export interface Candidate {
-  action: Action;
-  /** 盤上効果の識別子（ダイス・反転・記録の違いを除く） */
-  effect: string;
-  seqs: Token[][];
+export interface Context {
+  state: GameState;
+  /** 選べる手（遊び方では絞り込んだもの） */
+  moves: readonly Action[];
+  /** もう一度押して確かめるべき手か */
+  needsConfirm(a: Action): boolean;
 }
 
-export type FlipPref = 'auto' | 'on' | 'off';
+export type Stage =
+  | { k: 'idle' }
+  /** 行き先を選ぶ */
+  | { k: 'to' }
+  /** どの技で動くかを選ぶ */
+  | { k: 'tech'; options: Action[] }
+  /** 技石: どの技と入れ替えるかを選ぶ */
+  | { k: 'take'; stone: Stone; action: Action }
+  /** 確かめる */
+  | { k: 'confirm'; action: Action };
 
-export interface Selection {
-  die: string | null;
-  flip: FlipPref;
-  tech: TechId | null;
-  taps: Sq[];
-  /** 完成候補が複数の効果を持つときに選んだ効果 */
-  effect: string | null;
-  /** 支払い（ダイスと反転）の明示選択 */
-  pay: string | null;
-  /** 記録の選択（-1 今回だけ / 枠番号） */
-  record: number | null;
-}
-
-export const EMPTY_SELECTION: Selection = { die: null, flip: 'auto', tech: null, taps: [], effect: null, pay: null, record: null };
-
-export function effectKey(a: Action): string {
-  switch (a.kind) {
-    case 'move':
-    case 'step':
-      return `mv:${a.piece}:${a.to}`;
-    case 'attack':
-      return `at:${a.piece}:${a.target}`;
-    case 'sanct':
-      return `sa:${a.piece}`;
-    case 'tech':
-      return `te:${a.tech}:${a.piece ?? ''}:${a.piece2 ?? ''}:${a.target ?? ''}:${a.to ?? ''}:${a.dir ?? ''}`;
-  }
-}
-export const payKey = (a: Action): string => `${a.die}:${a.flip ? 1 : 0}`;
-
-const P = (id: PieceId): Token => ({ k: 'p', id });
-const S = (sq: Sq): Token => ({ k: 's', sq });
-
-export function tapSequences(s: GameState, a: Action): Token[][] {
-  switch (a.kind) {
-    case 'move':
-    case 'step':
-      return [[P(a.piece!), S(a.to!)]];
-    case 'attack':
-    case 'sanct':
-      return [[P(a.piece!), P(a.target!)]];
-    case 'tech':
-      switch (a.tech) {
-        case 7:
-          return [
-            [P(a.piece!), P(a.piece2!)],
-            [P(a.piece2!), P(a.piece!)],
-          ];
-        case 8:
-          return [[P(a.target!), S(a.to!)]];
-        case 9:
-          return [
-            [P(a.target!), S(a.to!)],
-            [P(a.piece!), P(a.target!)],
-          ];
-        case 10:
-          return [
-            [P(a.piece!), P(a.target!)],
-            [P(a.target!), P(a.piece!)],
-          ];
-        case 12: {
-          // 2体を選び、後に選んだ駒の行き先を押す（行き先が直前のマスと重ならない）
-          const [df, dr] = DIRS8[a.dir!];
-          const pa = s.pieces.find((p) => p.id === a.piece)!;
-          const pb = s.pieces.find((p) => p.id === a.piece2)!;
-          return [
-            [P(a.piece!), P(a.piece2!), S(offset(pb.sq, df, dr))],
-            [P(a.piece2!), P(a.piece!), S(offset(pa.sq, df, dr))],
-          ];
-        }
-        default:
-          return [[P(a.piece!), S(a.to!)]];
-      }
-  }
-}
-
-export function buildCandidates(s: GameState, actions: readonly Action[]): Candidate[] {
-  return actions.map((action) => ({ action, effect: effectKey(action), seqs: tapSequences(s, action) }));
-}
-
-function tokenMatches(s: GameState, t: Token, sq: Sq): boolean {
-  if (t.k === 's') return t.sq === sq;
-  const p = pieceAt(s, sq);
-  return !!p && p.id === t.id;
-}
-function prefixMatch(s: GameState, seq: Token[], taps: readonly Sq[]): boolean {
-  if (taps.length > seq.length) return false;
-  for (let i = 0; i < taps.length; i++) if (!tokenMatches(s, seq[i], taps[i])) return false;
-  return true;
-}
-
-/** ダイス・反転・技の条件だけで絞る（タップ前） */
-export function filterBySelectors(cands: readonly Candidate[], sel: Selection): Candidate[] {
-  return cands.filter(
-    (c) =>
-      (!sel.die || c.action.die === sel.die) &&
-      (sel.flip === 'auto' || (sel.flip === 'on') === c.action.flip) &&
-      (sel.tech === null || (c.action.kind === 'tech' && c.action.tech === sel.tech)),
-  );
-}
-
-export function filterCandidates(s: GameState, cands: readonly Candidate[], sel: Selection): Candidate[] {
-  return filterBySelectors(cands, sel).filter((c) => c.seqs.some((seq) => prefixMatch(s, seq, sel.taps)));
-}
-
-/** タップ列が完全に一致した候補 */
-export function completeCandidates(s: GameState, cands: readonly Candidate[], sel: Selection): Candidate[] {
-  if (sel.taps.length === 0) return [];
-  return filterBySelectors(cands, sel).filter((c) =>
-    c.seqs.some((seq) => seq.length === sel.taps.length && prefixMatch(s, seq, sel.taps)),
-  );
-}
-
-export type MarkKind = 'move' | 'step' | 'attack' | 'sanct' | 'tech' | 'actor' | 'partner';
-
-export interface Mark {
-  sq: Sq;
-  kinds: MarkKind[];
-  /** すべての候補が反転を必要とする */
-  flipOnly: boolean;
-  techs: TechId[];
-}
-
-/** 次にタップできるマスと、その意味（記号・線種の切り替えに使う） */
-export function nextMarks(s: GameState, cands: readonly Candidate[], sel: Selection): Mark[] {
-  const live = filterCandidates(s, cands, sel);
-  const byS = new Map<Sq, { kinds: Set<MarkKind>; flipAll: boolean; techs: Set<TechId> }>();
-  for (const c of live) {
-    for (const seq of c.seqs) {
-      if (seq.length <= sel.taps.length || !prefixMatch(s, seq, sel.taps)) continue;
-      const tok = seq[sel.taps.length];
-      const sq = tok.k === 's' ? tok.sq : s.pieces.find((p) => p.id === tok.id)!.sq;
-      let kind: MarkKind;
-      const last = sel.taps.length + 1 === seq.length;
-      if (!last) kind = sel.taps.length === 0 ? 'actor' : 'partner';
-      else if (c.action.kind === 'move') kind = 'move';
-      else if (c.action.kind === 'step') kind = 'step';
-      else if (c.action.kind === 'attack') kind = 'attack';
-      else if (c.action.kind === 'sanct') kind = 'sanct';
-      else kind = 'tech';
-      let e = byS.get(sq);
-      if (!e) {
-        e = { kinds: new Set(), flipAll: true, techs: new Set() };
-        byS.set(sq, e);
-      }
-      e.kinds.add(kind);
-      if (!c.action.flip) e.flipAll = false;
-      if (c.action.tech) e.techs.add(c.action.tech);
-    }
-  }
-  return [...byS.entries()].map(([sq, e]) => ({ sq, kinds: [...e.kinds], flipOnly: e.flipAll, techs: [...e.techs] }));
-}
-
-/** マスをタップしたときの新しい選択。続きにならなければ、そのマスから選び直す。 */
-export function tapSquare(s: GameState, cands: readonly Candidate[], sel: Selection, sq: Sq): Selection {
-  // 選択済みの最後のマスをもう一度タップ → 1つ戻す
-  if (sel.taps.length > 0 && sel.taps[sel.taps.length - 1] === sq) {
-    return { ...sel, taps: sel.taps.slice(0, -1), effect: null, pay: null, record: null };
-  }
-  const extended = { ...sel, taps: [...sel.taps, sq], effect: null, pay: null, record: null };
-  if (filterCandidates(s, cands, extended).length > 0) return extended;
-  const restart = { ...sel, taps: [sq], effect: null, pay: null, record: null };
-  if (filterCandidates(s, cands, restart).length > 0) return restart;
-  // 技・ダイスの条件では始められない駒 → 条件を外して駒から選び直す
-  const free = { ...EMPTY_SELECTION, taps: [sq] };
-  if (filterCandidates(s, cands, free).length > 0) return free;
-  return { ...sel, taps: [], effect: null, pay: null, record: null };
-}
-
-// ───────────────────────── 確定候補の整理 ─────────────────────────
-
-export interface EffectOption {
-  effect: string;
-  sample: Action;
-  pays: Action[];
-}
-
-/** 完成候補を効果ごとにまとめる（並び: 移動 → 攻撃 → 聖域 → 技） */
-export function effectOptions(complete: readonly Candidate[]): EffectOption[] {
-  const map = new Map<string, Action[]>();
-  for (const c of complete) {
-    const list = map.get(c.effect) ?? [];
-    list.push(c.action);
-    map.set(c.effect, list);
-  }
-  const rank = (a: Action) => ({ move: 0, step: 0, attack: 1, sanct: 2, tech: 3 })[a.kind];
-  return [...map.entries()]
-    .map(([effect, acts]) => ({ effect, sample: acts[0], pays: acts }))
-    .sort((x, y) => rank(x.sample) - rank(y.sample) || (x.sample.tech ?? 0) - (y.sample.tech ?? 0));
-}
-
-const FACE_VALUE: Record<number, number> = { 1: 1.0, 2: 1.6, 3: 2.2, 4: 3.4, 5: 2.6, 6: 2.6 };
-
-/** 支払いの既定: 反転なしを優先し、目の本来の用途に合うダイス・失っても痛くないダイス（同じ目が他にもあるもの）を選ぶ */
-export function defaultPay(s: GameState, side: Side, options: readonly Action[]): Action {
-  const dice = s.players[side].dice;
-  const unused = dice.filter((x) => !x.used);
-  const cost = (a: Action) => {
-    const d = dice.find((x) => x.id === a.die)!;
-    const face = a.flip ? 7 - d.face : d.face;
-    const natural =
-      (a.kind === 'move' && face <= 3) || (a.kind === 'attack' && face === 4) || (a.kind === 'sanct' && face === 4) || (a.kind === 'tech' && face >= 5);
-    let c = FACE_VALUE[d.face] + (a.flip ? 2.5 : 0) - (natural ? 0.8 : 0);
-    if (a.kind === 'step') c += 0.2;
-    // その目が最後の1個なら、払うとその目でできることが消える
-    if (!unused.some((x) => x.id !== d.id && x.face === d.face)) c += 0.9;
-    return c;
+export function makeContext(state: GameState, opt: { allow?: (a: Action) => boolean; confirmAll?: boolean } = {}): Context {
+  const moves = state.phase === 'play' ? baseMoves(state).filter((a) => !opt.allow || opt.allow(a)) : [];
+  const cache = new Map<string, boolean>();
+  const bad = (a: Action): boolean => {
+    const key = actionKey({ ...a, take: undefined });
+    let v = cache.get(key);
+    if (v === undefined) cache.set(key, (v = isBlunder(outlook(state, a))));
+    return v;
   };
-  return options.slice().sort((a, b) => cost(a) - cost(b) || dice.findIndex((d) => d.id === a.die) - dice.findIndex((d) => d.id === b.die))[0];
+  // どう指しても王が危ないときは、いちいち聞き返さない
+  let trapped: boolean | null = null;
+  return {
+    state,
+    moves,
+    needsConfirm(a) {
+      if (opt.confirmAll) return true;
+      if (opt.allow || !bad(a)) return false;
+      trapped ??= moves.every(bad);
+      return !trapped;
+    },
+  };
 }
 
-/** 支払いごとの説明（どの目が残るか・何ができなくなるか） */
-export function payHint(s: GameState, side: Side, a: Action): string {
-  const ps = s.players[side];
-  const d = ps.dice.find((x) => x.id === a.die)!;
-  const rest = ps.dice.filter((x) => !x.used && x.id !== d.id);
-  const restText = rest.length ? `残り ${rest.map((x) => x.face).join('・')}` : '残りなし';
-  if (a.flip) {
-    const others = rest.map((x) => x.face);
-    const lost = others.includes(3)
-      ? '今の3はもう4にできない'
-      : others.includes(4)
-        ? '今の4はもう3にできない'
-        : others.length
-          ? `${others[0]}はもう${7 - others[0]}にできない`
-          : 'このラウンドの反転を使い切る';
-    return `${d.face}を${7 - d.face}に変えると、${lost}（${restText}）`;
+/** 次の相手の番で負けてしまう手 */
+export function isBlunder(o: Outlook): boolean {
+  return !o.wins && (o.kingExposed || o.losesToThrone);
+}
+
+const usable = (c: Context, p: Pick) => c.moves.filter((a) => p.slot === null || a.slot === p.slot);
+
+/** 動かせる駒 */
+export function movable(c: Context, p: Pick): Set<PieceId> {
+  return new Set(usable(c, p).map((a) => a.piece));
+}
+
+/** 選んだ駒の行き先 → 使える技の枠 */
+export function destinations(c: Context, p: Pick): Map<Sq, Action[]> {
+  const out = new Map<Sq, Action[]>();
+  if (p.piece === null) return out;
+  for (const a of usable(c, p)) {
+    if (a.piece !== p.piece) continue;
+    const list = out.get(a.to) ?? [];
+    // 同じ技を2枠に持っているときは、どちらを使っても同じ
+    if (!list.some((x) => techOf(c.state, x) === techOf(c.state, a))) list.push(a);
+    out.set(a.to, list);
   }
-  if (!ps.flipUsed) {
-    const verb = a.kind === 'step' ? `${d.face}を一歩に使うと` : `${d.face}を使うと`;
-    return `${verb}${7 - d.face}${d.face > 7 - d.face ? 'に戻せない' : 'にはできない'}（${restText}）`;
+  return out;
+}
+const techOf = (s: GameState, a: Action) => s.hands[s.turn].techs[a.slot];
+
+/** いまの選び方の段階 */
+export function stageOf(c: Context, p: Pick): Stage {
+  if (p.piece === null) return { k: 'idle' };
+  if (p.to === null) return { k: 'to' };
+  const options = destinations(c, p).get(p.to) ?? [];
+  const action = options.length === 1 ? options[0] : options.find((a) => a.slot === p.with);
+  if (!action) return { k: 'tech', options };
+  const stone = stoneFor(c.state, action);
+  if (stone && p.take === null) return { k: 'take', stone, action };
+  return { k: 'confirm', action: stone ? { ...action, take: p.take! } : action };
+}
+
+export interface Step {
+  pick: Pick;
+  /** 決まった手（あればすぐ指す） */
+  submit?: Action;
+}
+
+/** 必要なことがすべて決まっていれば指す。まだなら選び途中のまま返す */
+function settle(c: Context, pick: Pick): Step {
+  const st = stageOf(c, pick);
+  if (st.k === 'confirm' && !c.needsConfirm(st.action)) return { pick: EMPTY, submit: st.action };
+  return { pick };
+}
+
+/** 盤のマスを押した */
+export function tapSquare(c: Context, p: Pick, q: Sq): Step {
+  const st = stageOf(c, p);
+  // 確かめている手の行き先をもう一度押したら、確定
+  if (st.k === 'confirm' && q === p.to) return { pick: EMPTY, submit: st.action };
+  if (p.piece !== null && destinations(c, p).has(q)) return settle(c, { ...p, to: q, with: null, take: null });
+  const on = pieceAt(c.state, q);
+  if (on >= 0 && on !== p.piece) {
+    if (movable(c, p).has(on)) return { pick: { ...EMPTY, slot: p.slot, piece: on } };
+    // 選んでいる技では動けない駒でも、ほかの技で動けるなら選び直す
+    if (movable(c, EMPTY).has(on)) return { pick: { ...EMPTY, piece: on } };
   }
-  return restText;
+  if (p.to !== null) return { pick: { ...EMPTY, slot: p.slot, piece: p.piece } };
+  return { pick: { ...EMPTY, slot: on === p.piece ? p.slot : null } };
+}
+
+/** 自分の技の札を押した */
+export function tapSlot(c: Context, p: Pick, slot: Slot): Step {
+  const st = stageOf(c, p);
+  if (st.k === 'take') return settle(c, { ...p, take: slot });
+  if (st.k === 'tech') return st.options.some((a) => a.slot === slot) ? settle(c, { ...p, with: slot }) : { pick: p };
+  if (p.slot === slot) return { pick: { ...p, slot: null, to: null, with: null, take: null } };
+  if (!c.moves.some((a) => a.slot === slot)) return { pick: p };
+  const next: Pick = { ...EMPTY, slot, piece: p.piece };
+  return { pick: p.piece !== null && movable(c, next).has(p.piece) ? next : { ...next, piece: null } };
+}
+
+/** 技石を取らずに進む */
+export function skipStone(c: Context, p: Pick): Step {
+  return stageOf(c, p).k === 'take' ? settle(c, { ...p, take: -1 }) : { pick: p };
+}
+
+/** 「指す」を押した */
+export function confirm(c: Context, p: Pick): Step {
+  const st = stageOf(c, p);
+  return st.k === 'confirm' ? { pick: EMPTY, submit: st.action } : { pick: p };
+}
+
+/** 1つ前に戻る */
+export function cancel(p: Pick): Pick {
+  return p.to !== null ? { ...EMPTY, slot: p.slot, piece: p.piece } : EMPTY;
 }

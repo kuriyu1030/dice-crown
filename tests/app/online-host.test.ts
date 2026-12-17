@@ -3,7 +3,7 @@
  * 二重送信・逆順到着・再同期・切断と再送・別の席・再戦後の旧イベントを扱う。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SeededRng, currentSide, legalActions } from '../../src/engine/index.ts';
+import { SeededRng, START_TECHS, legalActions } from '../../src/engine/index.ts';
 import { OnlineHost, type SocketLike } from '../../src/app/net/online-host.ts';
 import type { SeatRecord } from '../../src/app/net/seats.ts';
 import type { ClientMsg, Seat, ServerMsg } from '../../src/shared/protocol.ts';
@@ -114,7 +114,7 @@ function startGame(): { server: MiniServer; a: OnlineHost; b: OnlineHost; aSocks
 
 /** 手番の側のホストと席 */
 function mover(g: ReturnType<typeof startGame>): { host: OnlineHost; seat: Seat; other: OnlineHost } {
-  const side = currentSide(g.a.state);
+  const side = g.a.state.turn;
   return g.a.mySide() === side ? { host: g.a, seat: 0, other: g.b } : { host: g.b, seat: 1, other: g.a };
 }
 
@@ -126,7 +126,7 @@ describe('招待ルームの端末側', () => {
     expect(g.a.mySide()).not.toBe(g.b.mySide());
     for (let k = 0; k < 6; k++) {
       const m = mover(g);
-      const side = currentSide(m.host.state);
+      const side = m.host.state.turn;
       expect(m.host.controls()).toBe(side);
       expect(m.other.controls()).toBeNull();
       m.host.submit(side, legalActions(m.host.state)[0]);
@@ -145,7 +145,7 @@ describe('招待ルームの端末側', () => {
   it('応答を受け取れずに切断したら、再接続後に同じ操作番号で送り直し、二重には適用されない', () => {
     const g = startGame();
     const m = mover(g);
-    const side = currentSide(m.host.state);
+    const side = m.host.state.turn;
     const before = g.server.room.match!.events.length;
     m.host.submit(side, legalActions(m.host.state)[0]);
     const sock = m.seat === 0 ? g.aSocks : g.bSocks;
@@ -184,7 +184,7 @@ describe('招待ルームの端末側', () => {
     const marks = [room.match!.events.length];
     for (let k = 0; k < 2; k++) {
       const m = mover(g);
-      m.host.submit(currentSide(m.host.state), legalActions(m.host.state)[0]);
+      m.host.submit(m.host.state.turn, legalActions(m.host.state)[0]);
       g.server.pump(m.seat);
       marks.push(room.match!.events.length);
     }
@@ -226,7 +226,7 @@ describe('招待ルームの端末側', () => {
   it('別の席の手番では送れず、サーバーも受け付けない', () => {
     const g = startGame();
     const m = mover(g);
-    const side = currentSide(m.other.state);
+    const side = m.other.state.turn;
     const a = legalActions(m.other.state)[0];
     m.other.submit(side, a);
     expect(m.other.busy()).toBe(false);
@@ -243,7 +243,7 @@ describe('招待ルームの端末側', () => {
     const staleEvents: ServerMsg[] = [];
     // 1手指して、その通知を保存しておく
     const m = mover(g);
-    m.host.submit(currentSide(m.host.state), legalActions(m.host.state)[0]);
+    m.host.submit(m.host.state.turn, legalActions(m.host.state)[0]);
     const held = g.server.pump(m.seat, true);
     for (const s of [0, 1] as Seat[]) for (const msg of held[s]) (s === 0 ? g.aSocks : g.bSocks)[0].recv(msg);
     staleEvents.push(...held[0].filter((x) => x.t === 'events'));
@@ -262,7 +262,7 @@ describe('招待ルームの端末側', () => {
     expect(next.matchId).not.toBe(oldMatch);
     expect(next.firstSeat).toBe(1 - firstSeat);
     expect(g.a.state.matchId).toBe(next.matchId);
-    expect(g.a.state.players[0].records).toEqual([null, null]);
+    expect(g.a.state.hands[0].techs).toEqual(START_TECHS);
     // 前の対局の通知が今さら届いても、今の対局には混ぜない（取り直しを求めるだけ）
     const v = g.a.state.version;
     g.aSocks[0].take();
